@@ -1,0 +1,11 @@
+{
+  "manifest_version": "1.0",
+  "source_project_sha256": "32e70d741acbad5fc3eb8a95e50c864d9fa0c21fe5801772dee83ae5cb059a05",
+  "experiment_id": "exp-007-unified-base",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd",
+  "files": {
+    "kc-01.json": "c1c2b20ee985be4394ae1cdcb9485136455672ee68a175a5b169850f66249c6c",
+    "uso-01.json": "09c86373b0a3f8f0f7d3ea0a9ad0b548d5a67a49334927dfb88f13ba69ec13d6",
+    "uso-02.json": "eb3f29beb06741c45f4f406112693c277b755fc5de50469f40de656eb64a8558"
+  }
+}

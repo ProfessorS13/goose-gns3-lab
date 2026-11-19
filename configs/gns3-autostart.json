@@ -1,0 +1,8 @@
+{
+  "project_id": "a9d5f2a0-8e87-4b2e-b6a3-e8cd5470c6f5",
+  "nodes": {
+    "d4085649-a729-4050-8b7f-3ffc99afd822": {"device": "uso-01", "profile": "base"},
+    "877310c5-9cf2-49ed-8d10-469bf469fe37": {"device": "uso-02", "profile": "base"},
+    "08977074-3c4d-40e3-a6d3-ae1fd4c18479": {"device": "kc-01", "profile": "base"}
+  }
+}

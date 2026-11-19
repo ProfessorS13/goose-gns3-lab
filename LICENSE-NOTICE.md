@@ -1,0 +1,3 @@
+# License notice
+
+This package contains project application sources and newly consolidated build/configuration tooling. No libIEC61850 source or binary is included in this ZIP. Docker fetches the pinned library commit. libIEC61850 is distributed under GPLv3 or a commercial license; review the library license before distributing a linked executable/image. Third-party Python and Debian packages keep their own licenses. This notice does not assign or change the user's rights in their supplied files. A final project-wide license has not been selected in this consolidation. Do not claim licensing review is complete.

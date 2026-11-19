@@ -1,0 +1,11 @@
+{
+  "manifest_version": "1.0",
+  "source_project_sha256": "a32df0007413599903dbe0d6b9940068da5de9e946f40ec80da60c65aa59e07c",
+  "experiment_id": "exp-008-unified-multipub",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd",
+  "files": {
+    "kc-01.json": "64547421b34b2f449e9ba84d459f7be78dd05ce2f2433f85df85c8623f77f0f3",
+    "uso-01.json": "b07de3b1e3feaf2bfa2d1550ac5009f039529695a1b73347a183637c545c71e9",
+    "uso-02.json": "45f8203dda2a7616152bf154488b9e15e7706529e37ea594fe560f1100968b5b"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "release": "0.3.0",
+  "original_uploaded_files": [
+    {
+      "path": "src/device/device_config.c",
+      "sha256": "478f6ca8a02b312a84c945355cec4c7a1999e71dc280efd8d373df19c2b7e3b6",
+      "copied_byte_for_byte": true
+    },
+    {
+      "path": "src/device/device_config.h",
+      "sha256": "6cf739f8c79a9d3b690abceb21f16beb8bd969569a011286f5cf3fdf95d2eac0",
+      "copied_byte_for_byte": true
+    },
+    {
+      "path": "src/device/publisher_manager.c",
+      "sha256": "aad68bb0cff5d5fc61c2703dbd15ee50f0fd6b979f1ccbf6cbe1aaa0668b1e8a",
+      "copied_byte_for_byte": true
+    },
+    {
+      "path": "src/device/publisher_manager.h",
+      "sha256": "c7c1e8132c01c80be19756e6a2b7b99078ef55655de4d6e0fd8ef6cfb7f9b83e",
+      "copied_byte_for_byte": true
+    }
+  ],
+  "recreated_from_prior_implementation": [
+    "src/device/subscriber_manager.h",
+    "src/device/subscriber_manager.c",
+    "src/device/subscribe_freshness.h",
+    "src/device/main_runtime.c"
+  ],
+  "new_consolidation": [
+    "src/device/publish_schedule.h",
+    "tools/",
+    "schemas/",
+    "configs/",
+    "generated/",
+    "Dockerfile",
+    "docker/Makefile.device",
+    "tests/",
+    "scripts/"
+  ],
+  "note": "Original publish_schedule.h and old project-level configuration tools were not supplied; they are reimplemented here with documented behavior and tested examples. Not a byte-identical snapshot of exp-006-runtime. No network validation of this consolidated packaging has been performed."
+}

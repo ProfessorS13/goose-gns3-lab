@@ -1,0 +1,6 @@
+Console color.2 verification
+19 tests: OK, no skips.
+Compiler: cc, -std=c11 -Wall -Wextra -Werror.
+Source: logger/header reconstructed from user-provided text.
+Check-only unchanged, installer applied, repeat rejected, manifest hashes verified.
+Not executed here: complete user project, original other test drivers, Docker, GNS3, PuTTY.

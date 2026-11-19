@@ -1,0 +1,17 @@
+[Unit]
+Description=GOOSE runtime autostart for the GNS3 development clone
+After=gns3.service docker.service
+Requires=gns3.service docker.service
+
+[Service]
+Type=simple
+User=gns3
+StateDirectory=gns3-lab-panel
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/gns3-lab-panel/tools/gns3_autostart.py --config /opt/gns3-lab-panel/configs/gns3-autostart.json --binary /opt/gns3-lab-panel/runtime/goose-device-live.2
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

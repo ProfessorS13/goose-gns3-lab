@@ -1,0 +1,10 @@
+{
+  "release": "0.3.2",
+  "file_logger_tests": "10 PASS in preparation",
+  "collector_extraction_tests": "4 PASS in preparation",
+  "installer": "fixture checks only",
+  "full_docker_build": "NOT RUN",
+  "SSH_collection": "NOT RUN",
+  "network": "NOT RUN",
+  "configuration_changes": "none"
+}

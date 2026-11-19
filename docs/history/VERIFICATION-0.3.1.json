@@ -1,0 +1,9 @@
+{
+  "release": "0.3.1",
+  "logging_tests": "8 passed in preparation",
+  "builder_tests": "fixtures only; full user source absent in preparation",
+  "full_project_tests": "NOT RUN until user execution",
+  "docker": "NOT RUN",
+  "network": "NOT RUN",
+  "config_changes": "none"
+}

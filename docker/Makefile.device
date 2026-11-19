@@ -1,0 +1,9 @@
+LIBIEC_HOME=../..
+PROJECT_BINARY_NAME = goose-device
+PROJECT_SOURCES = main_runtime.c device_config.c publisher_manager.c subscriber_manager.c device_log.c device_control.c
+include $(LIBIEC_HOME)/make/target_system.mk
+include $(LIBIEC_HOME)/make/stack_includes.mk
+all: $(PROJECT_BINARY_NAME)
+include $(LIBIEC_HOME)/make/common_targets.mk
+$(PROJECT_BINARY_NAME): $(PROJECT_SOURCES) $(LIB_NAME)
+	$(CC) $(CFLAGS) -std=c11 -Wall -Wextra -Werror $(LDFLAGS) -o $(PROJECT_BINARY_NAME) $(PROJECT_SOURCES) $(INCLUDES) $(shell pkg-config --cflags json-c) $(LIB_NAME) $(LDLIBS) $(shell pkg-config --libs json-c)

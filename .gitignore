@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+artifacts/
+baselines/
+.env
+.env.*
+*.pcap
+*.pcapng
+*.gns3project
+*.vdi
+*.qcow2

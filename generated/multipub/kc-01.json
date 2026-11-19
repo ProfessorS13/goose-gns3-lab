@@ -1,0 +1,185 @@
+{
+  "device_config_version": "0.2",
+  "project_id": "goose-unified-multipub",
+  "source_project_sha256": "a32df0007413599903dbe0d6b9940068da5de9e946f40ec80da60c65aa59e07c",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd",
+  "experiment": {
+    "experiment_id": "exp-008-unified-multipub",
+    "duration_s": null,
+    "on_scenario_end": "continue_exchange"
+  },
+  "device": {
+    "device_id": "kc-01",
+    "role": "kc",
+    "interface": "eth0"
+  },
+  "publications": [
+    {
+      "stream_id": "kc01.commands",
+      "publisher": "kc-01",
+      "goose": {
+        "appid": 1003,
+        "destination_mac": "01:0c:cd:01:00:13",
+        "gocb_ref": "kc01/LLN0$GO$gcbCommands",
+        "dataset_ref": "kc01/LLN0$Commands",
+        "go_id": "kc01.commands",
+        "conf_rev": 1,
+        "vlan": {
+          "enabled": false,
+          "vid": 0,
+          "pcp": 0
+        },
+        "timing": {
+          "profile_kind": "debug",
+          "retransmission_intervals_ms": [
+            20,
+            40,
+            80,
+            160
+          ],
+          "steady_interval_ms": 1000,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "command_1",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "command_2",
+          "type": "BOOLEAN",
+          "initial": false
+        }
+      ]
+    }
+  ],
+  "subscriptions": [
+    {
+      "stream_id": "uso01.measurements",
+      "publisher": "uso-01",
+      "goose": {
+        "appid": 1001,
+        "destination_mac": "01:0c:cd:01:00:11",
+        "gocb_ref": "uso01/LLN0$GO$gcbMeasurements",
+        "dataset_ref": "uso01/LLN0$Measurements",
+        "go_id": "uso01.measurements",
+        "conf_rev": 1,
+        "vlan": {
+          "enabled": false,
+          "vid": 0,
+          "pcp": 0
+        },
+        "timing": {
+          "profile_kind": "debug",
+          "retransmission_intervals_ms": [
+            20,
+            40,
+            80,
+            160
+          ],
+          "steady_interval_ms": 1000,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "measurement_1",
+          "type": "FLOAT32",
+          "initial": 0.0
+        },
+        {
+          "name": "measurement_2",
+          "type": "FLOAT32",
+          "initial": 0.0
+        },
+        {
+          "name": "status_1",
+          "type": "BOOLEAN",
+          "initial": false
+        }
+      ]
+    },
+    {
+      "stream_id": "uso02.status",
+      "publisher": "uso-02",
+      "goose": {
+        "appid": 1002,
+        "destination_mac": "01:0c:cd:01:00:12",
+        "gocb_ref": "uso02/LLN0$GO$gcbStatus",
+        "dataset_ref": "uso02/LLN0$Status",
+        "go_id": "uso02.status",
+        "conf_rev": 1,
+        "vlan": {
+          "enabled": false,
+          "vid": 0,
+          "pcp": 0
+        },
+        "timing": {
+          "profile_kind": "debug",
+          "retransmission_intervals_ms": [
+            20,
+            40,
+            80,
+            160
+          ],
+          "steady_interval_ms": 1000,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "status_1",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "status_2",
+          "type": "BOOLEAN",
+          "initial": false
+        }
+      ]
+    },
+    {
+      "stream_id": "uso01.probe",
+      "publisher": "uso-01",
+      "goose": {
+        "appid": 1004,
+        "destination_mac": "01:0c:cd:01:00:14",
+        "gocb_ref": "uso01/LLN0$GO$gcbProbe",
+        "dataset_ref": "uso01/LLN0$Probe",
+        "go_id": "uso01.probe",
+        "conf_rev": 1,
+        "vlan": {
+          "enabled": false,
+          "vid": 0,
+          "pcp": 0
+        },
+        "timing": {
+          "profile_kind": "debug",
+          "retransmission_intervals_ms": [
+            30,
+            60,
+            120,
+            240
+          ],
+          "steady_interval_ms": 500,
+          "tal_ms": 2000
+        }
+      },
+      "dataset": [
+        {
+          "name": "ready",
+          "type": "BOOLEAN",
+          "initial": true
+        },
+        {
+          "name": "counter",
+          "type": "INT32",
+          "initial": 7
+        }
+      ]
+    }
+  ]
+}
