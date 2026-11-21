@@ -1,0 +1,508 @@
+{
+  "type": "object",
+  "properties": {
+    "device_config_version": {
+      "const": "0.2"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "source_project_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "libiec61850_commit": {
+      "const": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd"
+    },
+    "experiment": {
+      "type": "object",
+      "properties": {
+        "experiment_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "duration_s": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          ]
+        },
+        "on_scenario_end": {
+          "enum": [
+            "continue_exchange",
+            "stop_experiment"
+          ]
+        }
+      },
+      "required": [
+        "experiment_id",
+        "duration_s",
+        "on_scenario_end"
+      ],
+      "additionalProperties": false
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+        },
+        "role": {
+          "enum": [
+            "uso",
+            "kc"
+          ]
+        },
+        "interface": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,15}$"
+        }
+      },
+      "required": [
+        "device_id",
+        "role",
+        "interface"
+      ],
+      "additionalProperties": false
+    },
+    "publications": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stream_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "publisher": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "goose": {
+            "type": "object",
+            "properties": {
+              "appid": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "destination_mac": {
+                "type": "string",
+                "pattern": "^01:0[cC]:[cC][dD]:01:0[01]:[0-9a-fA-F]{2}$"
+              },
+              "gocb_ref": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "dataset_ref": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "go_id": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "conf_rev": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "vlan": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "const": false
+                  },
+                  "vid": {
+                    "const": 0
+                  },
+                  "pcp": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "vid",
+                  "pcp"
+                ],
+                "additionalProperties": false
+              },
+              "timing": {
+                "type": "object",
+                "properties": {
+                  "profile_kind": {
+                    "const": "debug"
+                  },
+                  "retransmission_intervals_ms": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "minItems": 1,
+                    "maxItems": 1024
+                  },
+                  "steady_interval_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "tal_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  }
+                },
+                "required": [
+                  "profile_kind",
+                  "retransmission_intervals_ms",
+                  "steady_interval_ms",
+                  "tal_ms"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "appid",
+              "destination_mac",
+              "gocb_ref",
+              "dataset_ref",
+              "go_id",
+              "conf_rev",
+              "vlan",
+              "timing"
+            ],
+            "additionalProperties": false
+          },
+          "dataset": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                "type": {
+                  "enum": [
+                    "BOOLEAN",
+                    "INT32",
+                    "FLOAT32"
+                  ]
+                },
+                "initial": {}
+              },
+              "required": [
+                "name",
+                "type",
+                "initial"
+              ],
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "BOOLEAN"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "INT32"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "integer",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "FLOAT32"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "number",
+                        "minimum": -3.4028234663852886e+38,
+                        "maximum": 3.4028234663852886e+38
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "stream_id",
+          "publisher",
+          "goose",
+          "dataset"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 64
+    },
+    "subscriptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stream_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "publisher": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "goose": {
+            "type": "object",
+            "properties": {
+              "appid": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "destination_mac": {
+                "type": "string",
+                "pattern": "^01:0[cC]:[cC][dD]:01:0[01]:[0-9a-fA-F]{2}$"
+              },
+              "gocb_ref": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "dataset_ref": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "go_id": {
+                "type": "string",
+                "pattern": "^[!-~]+$",
+                "minLength": 1,
+                "maxLength": 129
+              },
+              "conf_rev": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967295
+              },
+              "vlan": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "const": false
+                  },
+                  "vid": {
+                    "const": 0
+                  },
+                  "pcp": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "vid",
+                  "pcp"
+                ],
+                "additionalProperties": false
+              },
+              "timing": {
+                "type": "object",
+                "properties": {
+                  "profile_kind": {
+                    "const": "debug"
+                  },
+                  "retransmission_intervals_ms": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 2147483647
+                    },
+                    "minItems": 1,
+                    "maxItems": 1024
+                  },
+                  "steady_interval_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "tal_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4294967295
+                  }
+                },
+                "required": [
+                  "profile_kind",
+                  "retransmission_intervals_ms",
+                  "steady_interval_ms",
+                  "tal_ms"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "appid",
+              "destination_mac",
+              "gocb_ref",
+              "dataset_ref",
+              "go_id",
+              "conf_rev",
+              "vlan",
+              "timing"
+            ],
+            "additionalProperties": false
+          },
+          "dataset": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+                },
+                "type": {
+                  "enum": [
+                    "BOOLEAN",
+                    "INT32",
+                    "FLOAT32"
+                  ]
+                },
+                "initial": {}
+              },
+              "required": [
+                "name",
+                "type",
+                "initial"
+              ],
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "BOOLEAN"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "INT32"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "integer",
+                        "minimum": -2147483648,
+                        "maximum": 2147483647
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "type": {
+                        "const": "FLOAT32"
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "initial": {
+                        "type": "number",
+                        "minimum": -3.4028234663852886e+38,
+                        "maximum": 3.4028234663852886e+38
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "stream_id",
+          "publisher",
+          "goose",
+          "dataset"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 64
+    }
+  },
+  "required": [
+    "device_config_version",
+    "project_id",
+    "source_project_sha256",
+    "libiec61850_commit",
+    "experiment",
+    "device",
+    "publications",
+    "subscriptions"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

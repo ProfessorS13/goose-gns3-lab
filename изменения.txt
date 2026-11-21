@@ -1,0 +1,89 @@
+Изменения в коде
+
+1. Поддержка Docker API в GNS3
+Файл: /usr/lib/python3/site-packages/gns3server/compute/docker/__init__.py:137-140
+Было: жёстко задан минимальный IPv4-совместимый API Docker 1.12.
+Стало: используется DOCKER_MINIMUM_API_VERSION = 1.25.
+Причина: Docker 27 отказывал creating template с ошибкой "Docker client version 1.12 is too old".
+Патч в системном Python GNS3; сбросится при обновлении пакета gns3-server.
+
+2. Панель GOOSE Lab: определение TAP-интерфейсов
+Файлы:
+- /home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/lab_panel.py
+- /opt/gns3-lab-panel/tools/lab_panel.py
+Добавлена функция ovs_tap(): метка порта GNS3 Cloud ("0/0", "0/1", "0/2" и т.д.)
+преобразуется в имя реального tap-интерфейса через ports_mapping узла OVS.
+tap_for() и телеметрия карты теперь используют ovs_tap().
+Причина: карточки линий показывали скорости, пакеты и Dataset не на тех линиях
+или не показывали совсем.
+
+3. Панель GOOSE Lab: CORS
+Файлы:
+- /home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/lab_panel.py
+- /opt/gns3-lab-panel/tools/lab_panel.py
+В Panel.__init__() добавлены разрешённые origins:
+- http://127.0.0.1
+- http://localhost
+- http://127.0.0.1:80
+- http://localhost:80
+В Handler проверяется panel.origins.
+Причина: Web UI открывался как http://127.0.0.1 (без :80), а панель отклоняла запрос
+с ошибкой "NetworkError When attempting to fetch resource".
+
+4. Web UI GNS3: адрес панели
+Файл: /usr/lib/python3/site-packages/gns3server/static/web-ui/index.html:51
+data-panel-api изменён:
+Было: http://127.0.0.1:3082
+Стало: http://127.0.0.1:8089
+
+5. Автозапуск GOOSE: поиск контейнеров
+Файлы:
+- /home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/gns3_autostart.py
+- /opt/gns3-lab-panel/tools/gns3_autostart.py
+Поиск контейнера теперь выполняется по properties.container_id из GNS3 API,
+а не по имени вида GNS3.<device>.<project>.
+Причина: после нажатия кнопки "Пуск" в Web UI GNS3 пересоздаёт контейнеры
+со случайными именами, и старый автозапуск их не находил.
+
+6. Активный зонд линий: поиск контейнеров
+Файлы:
+- /home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/live_link_probe.py
+- /opt/gns3-lab-panel/tools/live_link_probe.py
+discover_container() добавил резервный путь: запрос
+/v2/projects/{project}/nodes и сопоставление properties.container_id.
+Причина: та же проблема со случайными именами контейнеров после перезапуска узлов.
+
+7. Захват GOOSE и открытие в Wireshark под Linux
+Файл: /home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/open_wireshark.py
+Скрипт адаптирован под Linux и под ссылку кнопки "Wireshark" в панели:
+- понимает URI gns3+pcap://host:port/?protocol=http&project_id=...&link_id=...;
+- сохранён старый формат вызова: open_wireshark.py <project_uuid> <link_uuid>;
+- порт берётся из URI, по умолчанию 80;
+- поддерживаются http и https;
+- поиск исполняемого файла: wireshark, Wireshark, затем путь Program Files для Windows;
+- поток PCAP читается из GNS3 API /v2/projects/{project}/links/{link}/pcap
+  и передаётся в wireshark -k -i -;
+- если захват не запущен, выдаётся понятное сообщение.
+
+8. Регистрация обработчика gns3+pcap в Linux
+Файл: /home/user/.local/share/applications/gns3-pcap.desktop
+Создан desktop-файл:
+- Name=GNS3 PCAP Capture;
+- Exec="/home/user/Рабочий стол/pr/goose-gns3-lab-main/tools/open_wireshark.py" %u;
+- MimeType=x-scheme-handler/gns3+pcap;
+Зарегистрировано через xdg-mime/gio для пользователя user.
+Проверено: gio open "gns3+pcap://..." запускает Wireshark с живым потоком.
+Возможно, Firefox нужно перезапустить, чтобы подхватить новый обработчик.
+
+9. Systemd drop-in панели
+Файл: /etc/systemd/system/gns3-lab-panel.service.d/deployment.conf
+Добавлен аргумент --origin http://127.0.0.1:80.
+После правки выполнен daemon-reload и перезапуск gns3-lab-panel.service.
+
+Проверка
+- python3.11 -m unittest discover -s tests -v: 83 теста, OK.
+- tools/verify_generated.py configs/project.json generated/base: GENERATED_OK.
+- tools/verify_generated.py configs/project-multipub.json generated/multipub: GENERATED_OK.
+- scripts/check-image.sh goose-device:0.3.2-live.2: OK.
+- Живой захват через кнопку "Wireshark": открылся /usr/bin/wireshark -k -i -,
+  в потоке видны goID: kc01.commands, uso01.measurements, uso02.status.

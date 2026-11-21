@@ -1,0 +1,17 @@
+[Unit]
+Description=GOOSE Monitor cards for GNS3
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=gns3
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /opt/gns3-goose-monitor/tools/live_monitor.py --root /opt/gns3-goose-monitor --template-id 95269e49-85f1-4e1a-935a-e2075489f1b7
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

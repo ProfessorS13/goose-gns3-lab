@@ -1,0 +1,8 @@
+{
+  "file_logging_native_tests": 10,
+  "collector_extraction_tests": 4,
+  "installer_fixture": "PASS; dry-run/backup/manifest/config-unchanged",
+  "full_user_project_build": "NOT RUN",
+  "remote_SSH_collection": "NOT RUN",
+  "network": "NOT RUN"
+}

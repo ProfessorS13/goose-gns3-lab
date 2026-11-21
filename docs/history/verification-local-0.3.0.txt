@@ -1,0 +1,37 @@
+test_address_collision (test_project.ConfigTests.test_address_collision) ... ok
+test_appid_bool (test_project.ConfigTests.test_appid_bool) ... ok
+test_autonomous (test_project.ConfigTests.test_autonomous) ... ok
+test_bad_subscription (test_project.ConfigTests.test_bad_subscription) ... ok
+test_base (test_project.ConfigTests.test_base) ... ok
+test_boolean_wrong (test_project.ConfigTests.test_boolean_wrong) ... ok
+test_burst_tal (test_project.ConfigTests.test_burst_tal) ... ok
+test_commit (test_project.ConfigTests.test_commit) ... ok
+test_deterministic_hash (test_project.ConfigTests.test_deterministic_hash) ... ok
+test_duplicate_device (test_project.ConfigTests.test_duplicate_device) ... ok
+test_duplicate_signal (test_project.ConfigTests.test_duplicate_signal) ... ok
+test_duplicate_stream (test_project.ConfigTests.test_duplicate_stream) ... ok
+test_duration (test_project.ConfigTests.test_duration) ... ok
+test_float_bool (test_project.ConfigTests.test_float_bool) ... ok
+test_float_infinite (test_project.ConfigTests.test_float_infinite) ... ok
+test_float_range (test_project.ConfigTests.test_float_range) ... ok
+test_generate_exclusive (test_project.ConfigTests.test_generate_exclusive) ... ok
+test_integer_range (test_project.ConfigTests.test_integer_range) ... ok
+test_multi (test_project.ConfigTests.test_multi) ... ok
+test_no_mutation (test_project.ConfigTests.test_no_mutation) ... ok
+test_orphan (test_project.ConfigTests.test_orphan) ... ok
+test_ref_collision (test_project.ConfigTests.test_ref_collision) ... ok
+test_self_subscription (test_project.ConfigTests.test_self_subscription) ... ok
+test_strict_json (test_project.ConfigTests.test_strict_json) ... ok
+test_supplied_generated (test_project.ConfigTests.test_supplied_generated) ... ok
+test_tal (test_project.ConfigTests.test_tal) ... ok
+test_tampered_generated (test_project.ConfigTests.test_tampered_generated) ... ok
+test_unknown_field (test_project.ConfigTests.test_unknown_field) ... ok
+test_vlan (test_project.ConfigTests.test_vlan) ... ok
+test_wrong_publisher (test_project.ConfigTests.test_wrong_publisher) ... ok
+test_wrong_pubref (test_project.ConfigTests.test_wrong_pubref) ... ok
+test_c_timers (test_project.TimerTests.test_c_timers) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 0.616s
+
+OK

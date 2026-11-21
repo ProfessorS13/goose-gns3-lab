@@ -1,0 +1,14 @@
+{
+  "configuration_and_generation_tests": "PASS",
+  "test_count": 32,
+  "c_timer_helper_test": "PASS (native compiler)",
+  "c_syntax_with_api_declarations": "PASS for publisher/subscriber/main; not full real-library compilation",
+  "uploaded_sources_byte_identity": "PASS for four copied files",
+  "shell_syntax": "PASS",
+  "full_docker_build": "NOT RUN",
+  "consolidated_network_tests": "NOT RUN",
+  "python_version_used": "3.12.8",
+  "jsonschema_version_used": "4.23.0",
+  "target_requirements": "jsonschema==4.23.0; run tests again in target venv/Docker",
+  "note": "Previous network evidence is from exp-006-runtime packaging, not this standalone consolidation."
+}

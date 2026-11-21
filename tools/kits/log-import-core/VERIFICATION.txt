@@ -1,0 +1,4 @@
+Verification in assistant environment
+20 unit tests: OK. No C compiler, VM, SSH or MariaDB required.
+Covered parsing, ranges, NA, duplicate fields, ANSI rejection, detail, hashes, paths, partial records, stable IDs, separate device runs, collector errors.
+Real user collection, Windows execution, MariaDB integration and web UI have not been tested/implemented by this kit.

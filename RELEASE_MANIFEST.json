@@ -1,0 +1,615 @@
+{
+  "release": "0.3.2-live.2",
+  "files": [
+    {
+      "path": ".dockerignore",
+      "bytes": 61,
+      "sha256": "d0b7704e89b8671f8c017c4750e6c9dc3084ef450ddd8be1a10c3c13d5760a78"
+    },
+    {
+      "path": ".gitattributes",
+      "bytes": 8,
+      "sha256": "705fd4d6451a31d36b3df7de96f83f30ac976c9b4a6d1e51671d8e2f33e2d0da"
+    },
+    {
+      "path": ".gitignore",
+      "bytes": 104,
+      "sha256": "3f9817ed9718a2cfc6dc8e49b9898d93dd9bc41ecb3f03cf816855b4fdfc9a46"
+    },
+    {
+      "path": "assets/panel/panel.css",
+      "bytes": 9727,
+      "sha256": "f769c02d37543a7e956314c31d73b825a76a054c4cb9df91552b34511c7ee9ea"
+    },
+    {
+      "path": "assets/panel/panel.js",
+      "bytes": 76759,
+      "sha256": "c8a0d5065452f6e380d470b912f3007a4e41d2d2c9f869127cd1eecd2b4abfd1"
+    },
+    {
+      "path": "assets/symbols/goose-plc.svg",
+      "bytes": 1139,
+      "sha256": "394114715d53be30285585ae29ce890c9561cf619bd5d553493f8555b746ef1f"
+    },
+    {
+      "path": "configs/gns3-autostart.json",
+      "bytes": 330,
+      "sha256": "b1f4e54c747a98f826c71a2b18ab8e497bda24f9a1372129fe00da2f9e03b4af"
+    },
+    {
+      "path": "configs/project-multipub.json",
+      "bytes": 4807,
+      "sha256": "d292198c77efdb29cf2de906586f033688f1a08f0b2a1bf97acd33640a54b926"
+    },
+    {
+      "path": "configs/project.json",
+      "bytes": 3840,
+      "sha256": "d298992e080ca58d538bea5909ba47807ee35698b29334d518a9ed501a2e4c88"
+    },
+    {
+      "path": "deps/libiec61850.commit",
+      "bytes": 41,
+      "sha256": "9de4ed3cd32784584fdc3fa52dce1d61ba0bad68f12f1b0645ddc05f8decf29e"
+    },
+    {
+      "path": "docker/Makefile.device",
+      "bytes": 601,
+      "sha256": "74316bdf7ca6f4598bdcfbbf9681b3bcd5e954dba628112928be01207818c101"
+    },
+    {
+      "path": "Dockerfile",
+      "bytes": 2019,
+      "sha256": "d5d00fe849bb51ec7621b8f8a6596941fa1b7927a3fb9a5ef2793070dd499533"
+    },
+    {
+      "path": "docs/01_replace_project.md",
+      "bytes": 3545,
+      "sha256": "dbaf78f020cad13767b1a18c8ee446b1dc3b743895200ee27449fd630e1728de"
+    },
+    {
+      "path": "docs/02_architecture_and_limits.md",
+      "bytes": 5779,
+      "sha256": "dff801d133dceeba0a8e6b2abe6b3a8325f4595acb86264a4a1f16c9b1da657a"
+    },
+    {
+      "path": "docs/03_acceptance.md",
+      "bytes": 3971,
+      "sha256": "005e6e4f4d17f5b10643f4baa882d52a7693a855d7f429212975948d02359cbc"
+    },
+    {
+      "path": "docs/04_logging.md",
+      "bytes": 3939,
+      "sha256": "930e53bd8a2757e3d5ff7439a89efd095b8405028a5fce11205409159c5a231c"
+    },
+    {
+      "path": "docs/05_file_logging.md",
+      "bytes": 9908,
+      "sha256": "a59bdaea8310283c30c6d5443a4559dfb12de3ce4b3cc74a0bed700fedbcf05f"
+    },
+    {
+      "path": "docs/06_live_link.md",
+      "bytes": 11188,
+      "sha256": "edb0a3b47ae8420b4d1fb756a2b1030e7f842e8fe7a671466bf8fe98281b3014"
+    },
+    {
+      "path": "docs/07_lab_panel.md",
+      "bytes": 17390,
+      "sha256": "144cbe0309e91160e4ddb950819632336411b45b20dfb0b7dc454318cfa59d08"
+    },
+    {
+      "path": "docs/08_project_overview.md",
+      "bytes": 10053,
+      "sha256": "b8cb538857c8ce5a75e48f95ed237f596436e511e4fb9081cbe77377df9b140e"
+    },
+    {
+      "path": "docs/09_deployment.md",
+      "bytes": 6415,
+      "sha256": "b1f41ac77bd48e92620776bfa307512a091d86e98a2ba1f4ea60e5c633b56150"
+    },
+    {
+      "path": "docs/history/VERIFICATION-0.3.0.json",
+      "bytes": 669,
+      "sha256": "1cf21332193df80958aba66912784e64954025c011bf733a9c96ddbbe99668d7"
+    },
+    {
+      "path": "docs/history/VERIFICATION-0.3.1.json",
+      "bytes": 278,
+      "sha256": "5ffe98308d9e7151462ec0c8710d8fab7db2dbfbf5380b00a3c15569878e56b0"
+    },
+    {
+      "path": "docs/history/verification-local-0.3.0.txt",
+      "bytes": 2328,
+      "sha256": "2cb182f35c4e70df6d20683a38035157f68dba3f3a745b5b98949b35e270357c"
+    },
+    {
+      "path": "docs/PROVENANCE.json",
+      "bytes": 1477,
+      "sha256": "9a934089f8387c3d54e20944f057c83b83d66ea2fca07fda3492dca78d268295"
+    },
+    {
+      "path": "docs/VERIFICATION.json",
+      "bytes": 293,
+      "sha256": "23408468a58edb082fc2dd27dbe82aba9304812eb42cccbf09ed9e3023f7b2c5"
+    },
+    {
+      "path": "generated/base/kc-01.json",
+      "bytes": 3366,
+      "sha256": "c1c2b20ee985be4394ae1cdcb9485136455672ee68a175a5b169850f66249c6c"
+    },
+    {
+      "path": "generated/base/manifest.json",
+      "bytes": 515,
+      "sha256": "71b4f7cd4337abf2ce073699f46b626f2b6ada0beb05dfb1c607598edb425db8"
+    },
+    {
+      "path": "generated/base/uso-01.json",
+      "bytes": 2463,
+      "sha256": "09c86373b0a3f8f0f7d3ea0a9ad0b548d5a67a49334927dfb88f13ba69ec13d6"
+    },
+    {
+      "path": "generated/base/uso-02.json",
+      "bytes": 3368,
+      "sha256": "eb3f29beb06741c45f4f406112693c277b755fc5de50469f40de656eb64a8558"
+    },
+    {
+      "path": "generated/multipub/kc-01.json",
+      "bytes": 4264,
+      "sha256": "64547421b34b2f449e9ba84d459f7be78dd05ce2f2433f85df85c8623f77f0f3"
+    },
+    {
+      "path": "generated/multipub/manifest.json",
+      "bytes": 519,
+      "sha256": "b55323b37628e71fb0eee28f7447dcba3981bb15ea9babe51a0bbaa94faf4a57"
+    },
+    {
+      "path": "generated/multipub/uso-01.json",
+      "bytes": 3361,
+      "sha256": "b07de3b1e3feaf2bfa2d1550ac5009f039529695a1b73347a183637c545c71e9"
+    },
+    {
+      "path": "generated/multipub/uso-02.json",
+      "bytes": 4266,
+      "sha256": "45f8203dda2a7616152bf154488b9e15e7706529e37ea594fe560f1100968b5b"
+    },
+    {
+      "path": "LICENSE-NOTICE.md",
+      "bytes": 619,
+      "sha256": "dc1247acdceb315de5f32f883e7f1fb02966b4030bea2776476e62d6db233218"
+    },
+    {
+      "path": "Makefile",
+      "bytes": 376,
+      "sha256": "8a07f57e515e28f8aa8348edbdd2619dd8808d1516a25f7c5b2912196abac603"
+    },
+    {
+      "path": "README.md",
+      "bytes": 9803,
+      "sha256": "bdb730b382139561df24fe4d632545a2fe9199770950169f4eb49889ffc9601d"
+    },
+    {
+      "path": "requirements.txt",
+      "bytes": 19,
+      "sha256": "cb9e5058abe248be8579db704a1c9e30e655b30cb7d5dd093bebf97f44766591"
+    },
+    {
+      "path": "schemas/device.schema.json",
+      "bytes": 13996,
+      "sha256": "b4319ff05e981b1019e096db3c195fac24fe35b1142f1d7396aa8b10e78003eb"
+    },
+    {
+      "path": "schemas/project.schema.json",
+      "bytes": 8554,
+      "sha256": "9f31d67526dce6355e2e2a0177628eb476ddcf5dbebf1d334ef8361ddaa71586"
+    },
+    {
+      "path": "scripts/check-image.sh",
+      "bytes": 289,
+      "sha256": "e3deb2b3acf84c61d51956734f1ee6eecb8b221d99c9b3c69b134c3ae31402a1"
+    },
+    {
+      "path": "scripts/deploy_lab.py",
+      "bytes": 13491,
+      "sha256": "a88d3c02f5d5ab2bc375f691308f398e3acb7ed7602810bfcec222b4e0dec2dd"
+    },
+    {
+      "path": "scripts/gns3-goose-autostart.service",
+      "bytes": 532,
+      "sha256": "98b1d228a7f3811a9beb39fcf44d5ddaf34d48895d09b6750f1ce0ea3b4cdff4"
+    },
+    {
+      "path": "scripts/gns3-goose-monitor.service",
+      "bytes": 487,
+      "sha256": "54fc2028b8ac534ecc51af3631964b5c432be3288ad710fe11bd014dffb3d7ee"
+    },
+    {
+      "path": "scripts/gns3-lab-panel.service",
+      "bytes": 583,
+      "sha256": "d0e102af8448545b843b29dca0d88f75c831b37a110577e2a7e043b11f00b321"
+    },
+    {
+      "path": "scripts/install-gns3-lab-panel.sh",
+      "bytes": 1348,
+      "sha256": "036dd9dd19a52271cd71bcf7d1f951bac54fc61a774b07ce79c69a7707e2e54c"
+    },
+    {
+      "path": "scripts/install-goose-autostart.sh",
+      "bytes": 914,
+      "sha256": "2e026e3c47ac6da4ccfc0034066168f51e4d9dee55a1fdb65719fdcdae0479d4"
+    },
+    {
+      "path": "scripts/run-device",
+      "bytes": 510,
+      "sha256": "fe192bba441f9ec8981e079517d570d1676222b691e3eabc20f685f7270c7302"
+    },
+    {
+      "path": "scripts/runtime-kc-01",
+      "bytes": 60,
+      "sha256": "728b27c843f39f231d3bf2fee4272846446f42b7683cccaea01cb0c2481f1c53"
+    },
+    {
+      "path": "scripts/runtime-uso-01",
+      "bytes": 61,
+      "sha256": "e9563c10057e5b601a30e920bae22b53056f12d06adad8b96050840cedf64c46"
+    },
+    {
+      "path": "scripts/runtime-uso-02",
+      "bytes": 61,
+      "sha256": "21d9cc138d7209aa9ceaa69d5e2f60173e83a6ef0e2368b2735d8d1d0459f7f2"
+    },
+    {
+      "path": "src/device/device_config.c",
+      "bytes": 15613,
+      "sha256": "478f6ca8a02b312a84c945355cec4c7a1999e71dc280efd8d373df19c2b7e3b6"
+    },
+    {
+      "path": "src/device/device_config.h",
+      "bytes": 1818,
+      "sha256": "33803be3d51e72d8d6d31645f02eb3c4e0665ef339e5fdcef22a9f863bdf9a4f"
+    },
+    {
+      "path": "src/device/device_control.c",
+      "bytes": 8577,
+      "sha256": "ff13cdc2fc28b825d0c94e0b225b5511bdd21a0bc58cf798c7c7e126fd2726fd"
+    },
+    {
+      "path": "src/device/device_control.h",
+      "bytes": 491,
+      "sha256": "fb4f61d15db2a06e00f1f9b50cf32290cfad9ea8e77a64dd9ea322c8a8fbb0b2"
+    },
+    {
+      "path": "src/device/device_log.c",
+      "bytes": 8252,
+      "sha256": "f3ad01ed70268697edec6b2398e6ff88c4bb593deb00e560d02b0ba2571764f9"
+    },
+    {
+      "path": "src/device/device_log.h",
+      "bytes": 610,
+      "sha256": "c9e8a63c0febed31ac129ce076ebde89aa6c080f1550cb61fcc15f56132286db"
+    },
+    {
+      "path": "src/device/main_runtime.c",
+      "bytes": 7258,
+      "sha256": "9127f47f42d9cc31767a948841557820a74ebc64ef6604acdbf354c0cc8725ed"
+    },
+    {
+      "path": "src/device/publish_schedule.h",
+      "bytes": 566,
+      "sha256": "e28cad9730237cdd6f4fa1f656256930901def5c52ee3b7a37dbcf0e5902628b"
+    },
+    {
+      "path": "src/device/publisher_manager.c",
+      "bytes": 5408,
+      "sha256": "e0754737434d71efca5d0578e60b282ee3e7d31e93115f8e272ebd5232a5e7ec"
+    },
+    {
+      "path": "src/device/publisher_manager.h",
+      "bytes": 1073,
+      "sha256": "7eff1064515813ebe907736ccb2558aa773eed9a07a9ef3973cda86f5e72f8c8"
+    },
+    {
+      "path": "src/device/subscribe_freshness.h",
+      "bytes": 546,
+      "sha256": "0906ce2b400588dbf77db349b6d1504204db9b859b203826b133ef7d29fd79cc"
+    },
+    {
+      "path": "src/device/subscriber_manager.c",
+      "bytes": 8365,
+      "sha256": "896d80ad281470e66eb51bc376110d53b3bf2026f8ba605292e4c676c0cde700"
+    },
+    {
+      "path": "src/device/subscriber_manager.h",
+      "bytes": 1052,
+      "sha256": "ef08c785cb42fc4e699201b545afd1f24dd7fd7aca3744889a69802a130e2d01"
+    },
+    {
+      "path": "tests/file_log_driver.c",
+      "bytes": 840,
+      "sha256": "dcf5a7cf107c59afe1f629daf99a9d8981785c883bfdee1eaa2497511443d67a"
+    },
+    {
+      "path": "tests/log_driver.c",
+      "bytes": 962,
+      "sha256": "6abf8cab5b1ef7769f5dd2dd5d9789bc4c8e8ff996823abf5ba1af1a3dfb834d"
+    },
+    {
+      "path": "tests/test_collector.py",
+      "bytes": 1444,
+      "sha256": "0a5d8c3530a3ca8476db453857fe79c69671c36beb078418c1ea47d6d23aa64f"
+    },
+    {
+      "path": "tests/test_console_color.py",
+      "bytes": 6080,
+      "sha256": "4e43a6564eca3949cf24aff89fcf77af91a2425e15c81d04a40d9118bf006a48"
+    },
+    {
+      "path": "tests/test_file_logging.py",
+      "bytes": 2911,
+      "sha256": "62a30142fb5d1078df3e96d6298a2d012506f7ae4f562b5ad7649d472927b29c"
+    },
+    {
+      "path": "tests/test_live_link.py",
+      "bytes": 5843,
+      "sha256": "1c59492213ce917f959894da80d69c7c323a9b47a5bf06eacd5f691e3c339021"
+    },
+    {
+      "path": "tests/test_live_monitor.py",
+      "bytes": 2649,
+      "sha256": "cdbe9c8b9d0b2aadd29d2690d1eaa02bb2c9ef6ea0c7e84c311f172d61a3ceda"
+    },
+    {
+      "path": "tests/test_logging.py",
+      "bytes": 1979,
+      "sha256": "e33dcfc5044c825a27e27cd4d33122388fd1b5e841d33741fc9a8ba612a4c586"
+    },
+    {
+      "path": "tests/test_project.py",
+      "bytes": 5581,
+      "sha256": "7c783ab1f6324a5553f90f8daef79837f3dbf89fb8e2d66240ddd1f805bb5d69"
+    },
+    {
+      "path": "tests/test_timers.c",
+      "bytes": 1145,
+      "sha256": "cde9893162174c3ee52c6c866e101eae7ab7266dbd3d6867cf709d84ff57728e"
+    },
+    {
+      "path": "tools/check_config.py",
+      "bytes": 341,
+      "sha256": "3a52d76e4946b179c84e682b9b3f1ec4d99a2e5a065867376c447e3d7e718037"
+    },
+    {
+      "path": "tools/collect_logs.py",
+      "bytes": 7632,
+      "sha256": "cc1037055b15cc09229318b55e9f2ccefbf3bffaf9086f4ad5596d3469ff3600"
+    },
+    {
+      "path": "tools/config_core.py",
+      "bytes": 6065,
+      "sha256": "99d95979befa05fb1e811014380ac7e7e070b206a3c177ee71f76bdf6db374e5"
+    },
+    {
+      "path": "tools/device_control_client.py",
+      "bytes": 1221,
+      "sha256": "86305239f596bc392f9fb8eb40b55b50da560be85e52b412baf30c135906e0c3"
+    },
+    {
+      "path": "tools/generate_configs.py",
+      "bytes": 605,
+      "sha256": "75b58c3d54c03bb04a2f5e479d55d039c4af44cb7bcacce7e81bf5c44ef08e4c"
+    },
+    {
+      "path": "tools/gns3_autostart.py",
+      "bytes": 8583,
+      "sha256": "42acf92e45a179be0254c00538881af17e98ca68823204cf6171d6b3d2d96aa4"
+    },
+    {
+      "path": "tools/kits/console-color-kit/console_color_helpers.c.txt",
+      "bytes": 1603,
+      "sha256": "757b8dbfeb65284c9a74dc6e9d65088ef8df50ec573f8aa8cfa0dc8852fa815d"
+    },
+    {
+      "path": "tools/kits/console-color-kit/install_console_color.py",
+      "bytes": 5381,
+      "sha256": "6fcc277f7288dde2ec4823c70807126dc8c3bc6b88bfa8301ded6a8ae6aa9264"
+    },
+    {
+      "path": "tools/kits/console-color-kit/README.md",
+      "bytes": 6361,
+      "sha256": "ac97f74cac4d1359d1db654458b82dfaaa3c54d7721721f21f5c8106c7345b7a"
+    },
+    {
+      "path": "tools/kits/console-color-kit/test_console_color.py",
+      "bytes": 5678,
+      "sha256": "45604b3930c325fbea2d7d6fe900149d848c4df261901d2aa4b8225e0157bb31"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/console_color_helpers.c.txt",
+      "bytes": 1889,
+      "sha256": "965d89fce68c5be6f0a25290166115448131e67670651ec0bdc6d9bb9e1cc9dc"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/expected_color1_helpers.c.txt",
+      "bytes": 1603,
+      "sha256": "757b8dbfeb65284c9a74dc6e9d65088ef8df50ec573f8aa8cfa0dc8852fa815d"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/install_console_color.py",
+      "bytes": 4567,
+      "sha256": "9c39bd72cacb3499101032eb9fad3d6408892815b34e290285b14d8e24deb571"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/package_project.py",
+      "bytes": 1434,
+      "sha256": "6f426cd67ccadc82acaa986082e088d130d5891c7bc83c3f3b8a48e6030119f3"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/README.md",
+      "bytes": 8386,
+      "sha256": "dbe6311e8235d37da60f362d4ef8af9c1ea2627b093a2d05ddec6d08c698238a"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/test_console_color.py",
+      "bytes": 6080,
+      "sha256": "4e43a6564eca3949cf24aff89fcf77af91a2425e15c81d04a40d9118bf006a48"
+    },
+    {
+      "path": "tools/kits/console-color-kit-2/VERIFICATION.txt",
+      "bytes": 336,
+      "sha256": "56a94758cc4a0760240d5fb0108a4ddb21249c5513c116464fb8efea663df68a"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/install_file_logging.py",
+      "bytes": 7733,
+      "sha256": "3f2f9378049c4449d61ec2c664779e64feeca23aa5d4166772a24dcfc7dd2c21"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/docs/05_file_logging.md",
+      "bytes": 9908,
+      "sha256": "a59bdaea8310283c30c6d5443a4559dfb12de3ce4b3cc74a0bed700fedbcf05f"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/src/device/device_log.c",
+      "bytes": 6322,
+      "sha256": "67e07a699c4d0964e1f764b7f6a78a3b632ad4a2ceae71e092b6ce84f2819c8d"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/src/device/device_log.h",
+      "bytes": 610,
+      "sha256": "c9e8a63c0febed31ac129ce076ebde89aa6c080f1550cb61fcc15f56132286db"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/tests/file_log_driver.c",
+      "bytes": 840,
+      "sha256": "dcf5a7cf107c59afe1f629daf99a9d8981785c883bfdee1eaa2497511443d67a"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/tests/test_collector.py",
+      "bytes": 1444,
+      "sha256": "0a5d8c3530a3ca8476db453857fe79c69671c36beb078418c1ea47d6d23aa64f"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/tests/test_file_logging.py",
+      "bytes": 2911,
+      "sha256": "62a30142fb5d1078df3e96d6298a2d012506f7ae4f562b5ad7649d472927b29c"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/payload/tools/collect_logs.py",
+      "bytes": 4629,
+      "sha256": "941a4aaf2b5f850495e9b460fe823bc1419ce7dadc8231279c11e73fb247d2d1"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/README.md",
+      "bytes": 3288,
+      "sha256": "0abe33a39bddd4db31d681ccef361c18b4fae1f883f6d36d600da77faf4699fb"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/VERIFICATION.json",
+      "bytes": 248,
+      "sha256": "5b0fb7fc9b7c1443a277855028fd77e8137bdc7d265dcea0ba08c23b643dfab0"
+    },
+    {
+      "path": "tools/kits/log-import-core/DATABASE_PROPOSAL.md",
+      "bytes": 6232,
+      "sha256": "dec6df5f8ddcf3aab470ec0d691791233b89c7cd440eb7b154bddd1ea4e390af"
+    },
+    {
+      "path": "tools/kits/log-import-core/inspect_collection.py",
+      "bytes": 1250,
+      "sha256": "de3c8aa554996b323b550225c126717676fb0cf89997da10998623a8f90e925d"
+    },
+    {
+      "path": "tools/kits/log-import-core/log_records.py",
+      "bytes": 6346,
+      "sha256": "ce9a5005f82d961487595f4509f333670cc7a18fb8aca411e1719db4a396807f"
+    },
+    {
+      "path": "tools/kits/log-import-core/README.md",
+      "bytes": 7595,
+      "sha256": "c19a20e28a25e55c19acd411ce7271321bf776bace489a292489254e59ae1f72"
+    },
+    {
+      "path": "tools/kits/log-import-core/tests/test_import_core.py",
+      "bytes": 4787,
+      "sha256": "7c12bca066146453b73993fc4310edccdbec8ee9c96bcc7571faeeb9910a61f0"
+    },
+    {
+      "path": "tools/kits/log-import-core/VERIFICATION.txt",
+      "bytes": 374,
+      "sha256": "eb5278e13742da6779652c0cae1fb4b379cb7c19f3d7bfa174de200b6483c6a1"
+    },
+    {
+      "path": "tools/lab_devices.py",
+      "bytes": 3448,
+      "sha256": "44a25a4ba232aff4ad87457f8af61d5b500398e6f47ada36bf9c0cfbaa736586"
+    },
+    {
+      "path": "tools/lab_metrics.py",
+      "bytes": 1705,
+      "sha256": "9b7283f22343e06b7288bd3ae92abdcce46ab19d09db78fc1985df79f40e789f"
+    },
+    {
+      "path": "tools/lab_ovs.py",
+      "bytes": 9245,
+      "sha256": "b00948a11819d6b0b54f1eb2bad9ab1f3667a3be781c5af1b1b03a808c0d1905"
+    },
+    {
+      "path": "tools/lab_panel.py",
+      "bytes": 43601,
+      "sha256": "cf078cc3d8179a86d89b7fbd05b83017a4cf28fb286a81d5c86885677a2d7a1b"
+    },
+    {
+      "path": "tools/live_link.py",
+      "bytes": 14016,
+      "sha256": "cbad8d6f5c055ba6ddd7ac93c59f4273b31bbb32b9d5ee498381f521aeac4716"
+    },
+    {
+      "path": "tools/live_link_probe.py",
+      "bytes": 3939,
+      "sha256": "d5a67ea4e7009d854f57c6b54806699d3df94aba2bf989ca640a413d5e26d756"
+    },
+    {
+      "path": "tools/live_monitor.py",
+      "bytes": 8891,
+      "sha256": "f8750e93edc278045af6fae29e1a949e1b32f40c44cd40c4746bbd1bea243ba6"
+    },
+    {
+      "path": "tools/open_wireshark.py",
+      "bytes": 2745,
+      "sha256": "8eda3996c024ff2e40b534e38cc310e0ab67469f21f89df50d2459d124f04b38"
+    },
+    {
+      "path": "tools/verify_generated.py",
+      "bytes": 626,
+      "sha256": "b264989a48f9ce31bd603d7584986530d35a263427735233d1d22738778c34c1"
+    },
+    {
+      "path": "tools/verify_release.py",
+      "bytes": 676,
+      "sha256": "a2445279fe333beb25adc00c98d4d9c550a8b6133aeefd869e52845b846101ca"
+    },
+    {
+      "path": "VERSION",
+      "bytes": 14,
+      "sha256": "64be06dba8e9fa60a99a47b041d1f52fb4981da25d8e72325bd0e2ad149baafb"
+    }
+  ],
+  "local_patch": {
+    "id": "0.3.2-color.2",
+    "previous_manifest_sha256": "b68d64e202d0396e20bbc87b535a29f40bdea7cf2c7cf16c737093901022542a",
+    "previous_patch": {
+      "id": "0.3.2-color.1",
+      "base_manifest_sha256": "39af3b10e8811ec4f7d0d2b12f55f59076fff29a81f3176d57d4b5e138669b4f",
+      "changed_files": [
+        "src/device/device_log.c",
+        "Dockerfile",
+        "tests/test_console_color.py"
+      ],
+      "git_url_markdown_corrected": false
+    },
+    "changed_files": [
+      "src/device/device_log.c",
+      "Dockerfile",
+      "tests/test_console_color.py"
+    ],
+    "presentation": "whole-line ANSI on stdout only"
+  }
+}
