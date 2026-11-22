@@ -32,7 +32,12 @@ def load_config(path):
         device, profile = spec["device"], spec["profile"]
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", device) or profile not in {"base", "multipub"}:
             raise ValueError(f"invalid device or profile for node {identifier}")
-        nodes[str(UUID(identifier))] = device, f"/opt/goose-device/generated/{profile}/{device}.json", None
+        source = spec.get("source")
+        if source is not None:
+            source = Path(source)
+            if not source.is_file():
+                raise ValueError(f"missing config source for node {identifier}")
+        nodes[str(UUID(identifier))] = device, f"/opt/goose-device/generated/{profile}/{device}.json", source
     return project, nodes
 
 

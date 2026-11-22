@@ -80,6 +80,32 @@ discover_container() добавил резервный путь: запрос
 Добавлен аргумент --origin http://127.0.0.1:80.
 После правки выполнен daemon-reload и перезапуск gns3-lab-panel.service.
 
+10. Права захвата Wireshark
+Команда: /usr/sbin/control wireshark-capture public
+Было: relaxed (запуск разрешён, захват запрещён), затем netadmin
+(но текущая X-сессия Firefox не получила gid 459 даже после перелогина).
+Стало: public — dumpcap доступен всем локальным пользователям.
+Проверено: dumpcap -D видит интерфейсы даже без группы netadmin.
+
+11. Дополнительное устройство goose-04 с двумя интерфейсами
+Создан Docker-узел goose-04:
+- node_id dafe1f1b-0c27-4ea3-9072-7d12b5d540d1, консоль 5007, aux 5008, adapters=2;
+- eth0 → tap-97d5e0343 → br-g97d5e034, GOOSE APPID 1100, поток goose-04.status;
+- eth1 → tap-opcua97d5 → br-opcua97d5, отдельный OVS, зарезервирован под OPC UA.
+Создан Cloud-узел OVS-OPCUA для отдельного моста. Временный Cloud OVS-GOOSE04 удалён.
+Чтобы добавить порт 3 в исходный OVS (GNS3 запрещает менять ports_mapping подключённого
+Cloud), его линии были временно удалены, Cloud пересоздан с тем же node_id
+49934b30-6115-4986-b48e-45601dc28776 и портами 0-3, затем все 4 линии восстановлены.
+Новый GOOSE-линк: 2760fc18-5698-46da-bb1b-ded983529816.
+Файлы:
+- /opt/gns3-lab-panel/configs/deployment-autostart.json — добавлен node_id goose-04
+  с полем source на конфиг в /var/lib/gns3-lab-panel/<project>/devices/<node_id>.json;
+- tools/gns3_autostart.py (source + deployed) — load_config() понимает необязательное
+  поле source и копирует конфиг нового устройства в контейнер;
+- tools/lab_panel.py (source + deployed) — ovs_tap(), tap_for(), map_telemetry()
+  и current() работают с любыми Cloud-нодами, а не только с исходным OVS.
+Мост br-opcua97d5 пока L2-only: IP-адресация и OPC UA стек не настраивались.
+
 Проверка
 - python3.11 -m unittest discover -s tests -v: 83 теста, OK.
 - tools/verify_generated.py configs/project.json generated/base: GENERATED_OK.
@@ -87,3 +113,103 @@ discover_container() добавил резервный путь: запрос
 - scripts/check-image.sh goose-device:0.3.2-live.2: OK.
 - Живой захват через кнопку "Wireshark": открылся /usr/bin/wireshark -k -i -,
   в потоке видны goID: kc01.commands, uso01.measurements, uso02.status.
+- goose-04: eth0/eth1 UP, рантайм запущен, на tap-97d5e0343 идут GOOSE-кадры
+  goose-04.status; на tap-opcua97d5 GOOSE-кадров нет; карта панели показывает
+  goose-04 и линк с метриками.
+
+12. GOOSE → OPC UA для goose-04 в панели
+Файлы:
+- tools/goose_gateway_manager.py (new);
+- gateway_runtime/** (new, минимальный runtime из goose_suite);
+- tools/lab_panel.py (source + deployed) — route .../node/<uuid>/gateway,
+  gateway_status(), gateway_command(), gateway_node();
+- assets/panel/panel.js — блок «GOOSE → OPC UA» для goose-04: загрузка NodeSet2,
+  список файлов, запуск/останов/перезапуск, очистка, журнал;
+- assets/panel/panel.css — стили .gp-gateway*;
+- scripts/deploy_lab.py — venv /opt/goose-gateway-venv, network service,
+  скрытая команда --gateway-network;
+- /etc/systemd/system/gns3-opcua-network.service (new);
+- RELEASE_MANIFEST.json — пересчитан (137 файлов).
+Адресация: br-opcua97d5 поднят, назначен 10.97.0.1/24; endpoint
+opc.tcp://10.97.0.1:4840/goose-gateway/. Захват GOOSE идёт на br-g97d5e034
+с фильтром APPID 1100 / 01:0C:CD:01:00:12 / goose-04/LLN0$GO$gcbStatus.
+NodeSet2 загружается как XML (base64 через JSON), проверяется root UANodeSet,
+запрещены DOCTYPE/ENTITY, лимит 8 МиБ на файл и 32 МиБ суммарно. Конвертер
+перезапускается при изменении набора NodeSet2, журнал выводится в панель.
+
+Проверка
+- py_compile для lab_panel.py, goose_gateway_manager.py, deploy_lab.py и runtime: OK.
+- verify_release.py: RELEASE_INTEGRITY_OK files=137.
+- GET .../node/dafe1f1b-.../gateway: available=true, bridge_address=10.97.0.1.
+- POST start: процесс запущен, endpoint слушает 10.97.0.1:4840.
+- asyncua-клиент видит GOOSE/goose-04_status с Online, StNum, SqNum и DataSet
+  status_1/status_2; при setValue goose-04.status через панель OPC UA-значение
+  status_1 меняется True → False.
+- Загрузка тестового NodeSet2 отражается в дереве OPC UA; тестовые файлы удалены.
+- gns3-opcua-network.service активен; gns3-lab-panel.service перезапущен.
+- Исправлено обновление Web UI: panel.js/panel.css скопированы также в
+  /usr/lib/python3/site-packages/gns3server/static/web-ui/gns3-lab-panel.js/.css;
+  блок «Журнал конвертера» открыт по умолчанию.
+- В scripts/deploy_lab.py и index.html добавлен cache-busting: URL JS/CSS содержит
+  первые 10 символов SHA256 панельного JS, чтобы браузер не показывал старую панель.
+
+13. Автоматический подъём всех TAP-интерфейсов GNS3 Cloud
+Причина: gns3-goose-network.service поднимал только три TAP из POSITIONS
+(tap-97d5e0340…0342). Узел goose-04 был добавлен позже через GNS3, и его
+tap-97d5e0343, а также tap-opcua97d5 узла OVS-OPCUA, после перезагрузки
+оставались DOWN. GNS3/ubridge подключается к существующему TAP, но не поднимает
+его в Linux; lab_devices.py регистрирует только конфиг устройства, а
+goose_gateway_manager.ensure_network() поднимает только мост br-opcua97d5.
+Из-за этого панель (lab_panel.py:449-452) отфильтровывала DOWN-интерфейсы:
+захват GNS3 видел GOOSE, но скорости и DataSet на линии goose-04 не показывались.
+
+Файлы:
+- scripts/deploy_lab.py (source + /opt/gns3-lab-panel):
+  * добавлен TAP_NAME и функция ensure_taps(args);
+  * новая скрытая команда --ensure-taps <project_uuid>: через GNS3 API
+    /v2/projects/{project}/nodes собирает все ports_mapping облачных узлов
+    с type=tap и выполняет `ip link set <tap> up` (ожидание появления до 30 с);
+  * install_services() теперь создаёт и включает gns3-goose-taps.service
+    с подстановкой UUID текущего проекта.
+- /etc/systemd/system/gns3-goose-taps.service (new, установлен на этой VM):
+  ExecStart=/opt/gns3-lab-panel/venv/bin/python
+    /opt/gns3-lab-panel/scripts/deploy_lab.py --ensure-taps
+    ac5da94b-09bd-4d23-ad30-d982af6fc393 --gns3 http://127.0.0.1:80
+- /opt/gns3-lab-panel/scripts/deploy_lab.py — обновлён копией из репозитория.
+
+Выполнено на VM:
+- через pkexec: подняты tap-97d5e0343 и tap-opcua97d5, сервис установлен и
+  включён (enable --now);
+- gateway goose-04 перезапущен через панель (POST .../gateway с заголовком
+  Origin: http://127.0.0.1:80; без него панель возвращает 403).
+
+Проверка:
+- python3.11 -m unittest discover -s tests: 83 теста, OK;
+- ip -s link: tap-97d5e0343 и tap-opcua97d5 в UP, счётчики ненулевые;
+- GET .../map: линия 2760fc18-5698-46da-bb1b-ded983529816 имеет rates
+  и 4 DataSet, как у остальных устройств;
+- шлюз слушает 10.97.0.1:4840; asyncua-клиент подключается к
+  opc.tcp://10.97.0.1:4840/goose-gateway/ и читает
+  GOOSE.goose-04_status.DataSet.status_1;
+- Matrikon OPC UA Explorer подключается только вручную по этому URL (не через
+  Discovery/LDS); если клиент на другом хосте, нужен port-forward/host-only.
+
+Примечание: вручную созданный юнит на этой VM содержит захардкоженный UUID
+проекта. При развёртывании на другой машине install_services() генерирует юнит
+с нужным UUID; сервис требует root и доступности GNS3 API. TAP, появившийся
+позже открытия проекта, требует повторного запуска сервиса.
+
+Соответствие сигнала GOOSE и переменной OPC UA:
+- подписка goose-04_status отбирает кадры по APPID 1100, dst MAC 01:0C:CD:01:00:12
+  и goCBRef goose-04/LLN0$GO$gcbStatus на мосту br-g97d5e034;
+- листья DataSet status_1/status_2 (BOOLEAN) в порядке объявления превращаются в
+  переменные OPC UA Boolean (mapping.py: BOOLEAN→Boolean, DBPOS→Int32, QUALITY→UInt16,
+  BITSTRING→UInt32, INT32/UINT32/FLOAT32/FLOAT64/UTC_TIME → их типы, строки → String);
+- адрес узла: ns=2;s=GOOSE.goose-04_status.DataSet.status_1 (и ...status_2),
+  дерево Objects → GOOSE → goose-04_status → DataSet; рядом узел Status
+  (Online, StNum, SqNum и т.д.);
+- SourceTimestamp берётся из поля GOOSE t, StatusCode и Online — из факта приёма
+  кадра и истечения TAL; при потере связи значение остаётся последним, но получает
+  BadCommunicationError;
+- направление только GOOSE → OPC UA: запись значения через OPC UA не формирует
+  GOOSE-кадры (обратного канала в шлюзе нет).

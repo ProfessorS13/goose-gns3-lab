@@ -113,6 +113,18 @@ body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.lin
 .gp-overview-details { margin-top: 6px; }
 .gp-overview-details > summary { cursor: pointer; color: #174e95; }
 .gp-overview-details[open] > div { margin-top: 6px; }
+.gp-gateway { margin-top: 10px; padding-top: 8px; border-top: 1px solid #9db5c650; }
+.gp-gateway h3 { margin: 0 0 7px; color: #14395d; font: 650 13px/1.3 Inter, "Segoe UI", sans-serif; }
+.gp-gateway-files { display: grid; gap: 4px; margin: 7px 0; }
+.gp-gateway-file { display: flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.gp-gateway-file span { flex: 1; min-width: 0; }
+.gp-gateway-file button { padding: 2px 6px; }
+.gp-gateway input[type="file"] { width: 100%; font: 11px "Segoe UI", sans-serif; }
+.gp-gateway-log {
+  max-height: 120px; overflow: auto; margin: 0; padding: 6px; box-sizing: border-box;
+  border-radius: 5px; background: #eef3f8; color: #20384f;
+  font: 11px/1.4 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .gp-section { border: 1px solid #dce4ee; border-radius: 9px; padding: 11px 13px; margin-bottom: 9px; background: #fff; }
 .gp-section h3 { margin: 0 0 8px; color: #14395d; font: 650 14px/1.3 Inter, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
 .gp-list { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px 10px; margin: 0; font-size: 13px; }
@@ -149,5 +161,7 @@ body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.lin
   .gp-panel { background: #172432; color: #e4ebf3; border-color: #45617c; }
   .gp-head, .gp-section, .gp-json, .gp-secondary { background: #213244; border-color: #45617c; }
   .gp-head h2, .gp-section h3, .gp-list dd, .gp-json { color: #ebf3fc; }
+  .gp-gateway h3 { color: #b5d4f5; }
+  .gp-gateway-log { background: #172432; color: #cbdcee; }
   .gp-list dt, .gp-muted, .gp-eyebrow, .gp-secondary, .gp-close, .gp-back, .gp-overview-details > summary { color: #b5cae0; }
 }

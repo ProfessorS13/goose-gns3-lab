@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -24,6 +25,7 @@ INSTALL = Path("/opt/gns3-lab-panel")
 STATE = Path("/var/lib/gns3-lab-panel")
 UNITS = Path("/etc/systemd/system")
 POSITIONS = {"uso-01": (-380, -150), "uso-02": (-380, 150), "kc-01": (380, 0)}
+TAP_NAME = re.compile(r"tap-[A-Za-z0-9_-]{1,11}")
 
 
 def run(*command, capture=False):
@@ -56,6 +58,43 @@ def network(bridge, taps):
                 raise ValueError(f"{tap} is not a TAP interface")
             run("ovs-vsctl", "--may-exist", "add-port", bridge, tap)
         run("ip", "link", "set", tap, "up")
+
+
+def ensure_taps(args):
+    if not args.ensure_taps:
+        raise ValueError("Tap discovery requires a project UUID.")
+    deadline = time.monotonic() + 30
+    taps = []
+    while True:
+        nodes = api(args.gns3, f"projects/{args.ensure_taps}/nodes")
+        taps = sorted({interface
+                       for node in nodes if node["node_type"] == "cloud"
+                       for port in node.get("properties", {}).get("ports_mapping", [])
+                       for interface in [port.get("interface") or port.get("name")]
+                       if interface and TAP_NAME.fullmatch(interface)})
+        existing = [tap for tap in taps if (Path("/sys/class/net") / tap).exists()]
+        if existing or time.monotonic() >= deadline:
+            break
+        time.sleep(1)
+    if not existing:
+        raise ValueError("GNS3 project has no TAP interfaces to bring up.")
+    for tap in existing:
+        run("ip", "link", "set", tap, "up")
+    print("TAPS_UP=" + ",".join(existing), flush=True)
+
+
+def gateway_network(bridge):
+    run("ip", "link", "set", bridge, "up")
+
+    def present():
+        rows = json.loads(run("ip", "-j", "-4", "addr", "show", "dev", bridge, capture=True))
+        return any(address.get("local") == "10.97.0.1"
+                   for row in rows for address in row.get("addr_info", []))
+
+    if not present():
+        run("ip", "addr", "replace", "10.97.0.1/24", "dev", bridge)
+    if not present():
+        raise ValueError(f"Не удалось назначить 10.97.0.1/24 на {bridge}")
 
 
 def create_topology(args, image):
@@ -115,11 +154,12 @@ def web_assets(web, panel_url):
         shutil.copyfile(index, backup)
     for file in ("panel.js", "panel.css"):
         shutil.copyfile(INSTALL / "assets/panel" / file, web / ("gns3-lab-" + file))
-    content = re.sub(r'<link[^>]*href="/static/web-ui/gns3-lab-panel\.css"[^>]*>', "", content)
-    content = re.sub(r'<script[^>]*src="/static/web-ui/gns3-lab-panel\.js"[^>]*></script>', "", content)
+    version = hashlib.sha256((INSTALL / "assets/panel/panel.js").read_bytes()).hexdigest()[:10]
+    content = re.sub(r'<link[^>]*href="/static/web-ui/gns3-lab-panel\.css[^"]*"[^>]*>', "", content)
+    content = re.sub(r'<script[^>]*src="/static/web-ui/gns3-lab-panel\.js[^"]*"[^>]*></script>', "", content)
     asset_tags = (
-        '<link rel="stylesheet" href="/static/web-ui/gns3-lab-panel.css">'
-        '<script defer src="/static/web-ui/gns3-lab-panel.js" '
+        f'<link rel="stylesheet" href="/static/web-ui/gns3-lab-panel.css?v={version}">'
+        f'<script defer src="/static/web-ui/gns3-lab-panel.js?v={version}" '
         f'data-panel-api="{html.escape(panel_url, quote=True)}"></script>'
     )
     index.write_text(content.replace("</body>", asset_tags + "</body>"), encoding="utf-8")
@@ -144,6 +184,10 @@ def install_services(args, web, image, project, bridge, switch, taps):
     if not python.exists():
         run(sys.executable, "-m", "venv", INSTALL / "venv")
     run(python, "-m", "pip", "install", "-r", INSTALL / "requirements.txt")
+    gateway_python = Path("/opt/goose-gateway-venv/bin/python")
+    if not gateway_python.exists():
+        run(sys.executable, "-m", "venv", gateway_python.parent)
+    run(gateway_python, "-m", "pip", "install", "asyncua>=1.1.5", "scapy>=2.5.0")
     nodes = api(args.gns3, f"projects/{project}/nodes")
     config = INSTALL / "configs/deployment-autostart.json"
     config.write_text(json.dumps({"project_id": project, "nodes": {
@@ -162,6 +206,26 @@ def install_services(args, web, image, project, bridge, switch, taps):
             "\n[Install]\nWantedBy=gns3.service\n", encoding="utf-8")
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", service)
+    gateway_unit = "gns3-opcua-network.service"
+    gateway_command = shlex.join(map(str, [sys.executable, INSTALL / "scripts/deploy_lab.py",
+                                           "--gateway-network", "--bridge", "br-opcua97d5"]))
+    (UNITS / gateway_unit).write_text(
+        "[Unit]\nDescription=Configure OPC UA address on goose-04 isolated bridge\n"
+        "Requires=openvswitch-switch.service\nAfter=openvswitch-switch.service gns3.service\n"
+        f"\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={gateway_command}\n"
+        "\n[Install]\nWantedBy=gns3.service\n", encoding="utf-8")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", gateway_unit)
+    taps_unit = "gns3-goose-taps.service"
+    taps_command = shlex.join(map(str, [python, INSTALL / "scripts/deploy_lab.py",
+                                        "--ensure-taps", project, "--gns3", args.gns3]))
+    (UNITS / taps_unit).write_text(
+        "[Unit]\nDescription=Bring up all GNS3 Cloud TAP interfaces\n"
+        "Requires=gns3.service openvswitch-switch.service\nAfter=gns3.service openvswitch-switch.service\n"
+        f"\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={taps_command}\n"
+        "\n[Install]\nWantedBy=multi-user.target\n", encoding="utf-8")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", taps_unit)
     override(panel_unit, [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE,
                           "--autostart-config", config,
                           "--project", project, "--ovs-node", switch, "--bridge", bridge, "--gns3", args.gns3,
@@ -191,6 +255,8 @@ def main():
     target.add_argument("--create", metavar="NAME", help="create a new isolated three-device topology")
     target.add_argument("--project", type=UUID, help="bind an existing OVS topology")
     target.add_argument("--network", nargs="+", help=argparse.SUPPRESS)
+    target.add_argument("--gateway-network", action="store_true", help=argparse.SUPPRESS)
+    target.add_argument("--ensure-taps", metavar="PROJECT", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--ovs-node", type=UUID)
     parser.add_argument("--bridge")
     parser.add_argument("--gns3", type=root_url, default="http://127.0.0.1:80")
@@ -208,6 +274,15 @@ def main():
     try:
         if os.geteuid() != 0:
             raise ValueError("Run with sudo on the GNS3 Linux VM.")
+        if args.ensure_taps:
+            ensure_taps(args)
+            return
+        if args.gateway_network:
+            if not args.bridge or not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", args.bridge):
+                raise ValueError("Gateway network mode requires a valid --bridge.")
+            gateway_network(args.bridge)
+            print("GATEWAY_NETWORK_OK", flush=True)
+            return
         if args.network:
             network(args.network[0], args.network[1:])
             return

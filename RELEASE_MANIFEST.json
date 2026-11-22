@@ -17,14 +17,39 @@
       "sha256": "3f9817ed9718a2cfc6dc8e49b9898d93dd9bc41ecb3f03cf816855b4fdfc9a46"
     },
     {
+      "path": "Dockerfile",
+      "bytes": 2019,
+      "sha256": "d5d00fe849bb51ec7621b8f8a6596941fa1b7927a3fb9a5ef2793070dd499533"
+    },
+    {
+      "path": "LICENSE-NOTICE.md",
+      "bytes": 619,
+      "sha256": "dc1247acdceb315de5f32f883e7f1fb02966b4030bea2776476e62d6db233218"
+    },
+    {
+      "path": "Makefile",
+      "bytes": 376,
+      "sha256": "8a07f57e515e28f8aa8348edbdd2619dd8808d1516a25f7c5b2912196abac603"
+    },
+    {
+      "path": "README.md",
+      "bytes": 9803,
+      "sha256": "bdb730b382139561df24fe4d632545a2fe9199770950169f4eb49889ffc9601d"
+    },
+    {
+      "path": "VERSION",
+      "bytes": 14,
+      "sha256": "64be06dba8e9fa60a99a47b041d1f52fb4981da25d8e72325bd0e2ad149baafb"
+    },
+    {
       "path": "assets/panel/panel.css",
-      "bytes": 9727,
-      "sha256": "f769c02d37543a7e956314c31d73b825a76a054c4cb9df91552b34511c7ee9ea"
+      "bytes": 10610,
+      "sha256": "bd549abf6f2d8237da16743288eec2fe43718c8bac86efac58e8707fbcdc0d49"
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 76759,
-      "sha256": "c8a0d5065452f6e380d470b912f3007a4e41d2d2c9f869127cd1eecd2b4abfd1"
+      "bytes": 83053,
+      "sha256": "46b04c2c9a5fdf1cf96dc8155a5fde86b6000e60b8e5e369b9d4855b43b8afc6"
     },
     {
       "path": "assets/symbols/goose-plc.svg",
@@ -55,11 +80,6 @@
       "path": "docker/Makefile.device",
       "bytes": 601,
       "sha256": "74316bdf7ca6f4598bdcfbbf9681b3bcd5e954dba628112928be01207818c101"
-    },
-    {
-      "path": "Dockerfile",
-      "bytes": 2019,
-      "sha256": "d5d00fe849bb51ec7621b8f8a6596941fa1b7927a3fb9a5ef2793070dd499533"
     },
     {
       "path": "docs/01_replace_project.md",
@@ -107,6 +127,16 @@
       "sha256": "b1f41ac77bd48e92620776bfa307512a091d86e98a2ba1f4ea60e5c633b56150"
     },
     {
+      "path": "docs/PROVENANCE.json",
+      "bytes": 1477,
+      "sha256": "9a934089f8387c3d54e20944f057c83b83d66ea2fca07fda3492dca78d268295"
+    },
+    {
+      "path": "docs/VERIFICATION.json",
+      "bytes": 293,
+      "sha256": "23408468a58edb082fc2dd27dbe82aba9304812eb42cccbf09ed9e3023f7b2c5"
+    },
+    {
       "path": "docs/history/VERIFICATION-0.3.0.json",
       "bytes": 669,
       "sha256": "1cf21332193df80958aba66912784e64954025c011bf733a9c96ddbbe99668d7"
@@ -122,14 +152,89 @@
       "sha256": "2cb182f35c4e70df6d20683a38035157f68dba3f3a745b5b98949b35e270357c"
     },
     {
-      "path": "docs/PROVENANCE.json",
-      "bytes": 1477,
-      "sha256": "9a934089f8387c3d54e20944f057c83b83d66ea2fca07fda3492dca78d268295"
+      "path": "gateway_runtime/goose_common/__init__.py",
+      "bytes": 124,
+      "sha256": "fc22573e3dad43754ce91d1b956ad63d6e474633a47ce6ff49187e17b65cea7d"
     },
     {
-      "path": "docs/VERIFICATION.json",
-      "bytes": 293,
-      "sha256": "23408468a58edb082fc2dd27dbe82aba9304812eb42cccbf09ed9e3023f7b2c5"
+      "path": "gateway_runtime/goose_common/ber.py",
+      "bytes": 4547,
+      "sha256": "db04251a3b69e1f88c68fc246f5e54aaf1486c3206a646439afbe102d637cbd5"
+    },
+    {
+      "path": "gateway_runtime/goose_common/config.py",
+      "bytes": 7380,
+      "sha256": "cb23dff4850249083b593dc8bde7337b408af47f6ef34e92073ab4f66fb31c45"
+    },
+    {
+      "path": "gateway_runtime/goose_common/console.py",
+      "bytes": 1350,
+      "sha256": "ccacd72d8fb56830ae67d32f9df103d0153ec5485ca17921094d43509cd3c4a5"
+    },
+    {
+      "path": "gateway_runtime/goose_common/data_types.py",
+      "bytes": 18155,
+      "sha256": "e607298bcbe0461f60772de2a58872c8a4adbf145a1b8894b5b4ea6cd6285185"
+    },
+    {
+      "path": "gateway_runtime/goose_common/goose_codec.py",
+      "bytes": 10319,
+      "sha256": "6efde22490308fae79310fca3b5d8a53b0531488d9c19b5df55b75de6f82fa5a"
+    },
+    {
+      "path": "gateway_runtime/goose_common/pcap.py",
+      "bytes": 3641,
+      "sha256": "b30dfab2e91f6f744eb2452858b62ceb4dba6e60522f450ebf6caa491cabd2db"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/__init__.py",
+      "bytes": 111,
+      "sha256": "5aad42f46e29daa1e92dd6ec43cf94560499c02da1e7da2e27a1eba4945a6a8c"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/app.py",
+      "bytes": 13764,
+      "sha256": "7e9236786fa6aaf8efd754d2488c35163ff1079c7b00545d8cbb62ec237d68d4"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/config.py",
+      "bytes": 14038,
+      "sha256": "afc93747dca2341295715ff9b933e00401938854e67b7daa9d21aae27d56fb45"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/core.py",
+      "bytes": 12029,
+      "sha256": "ebb39ff0e2fcc279774741c027a08d1bc3fb3cc1d148006e018519a62aa97a57"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/mapping.py",
+      "bytes": 12545,
+      "sha256": "67195cb2ebb7a40c8a683c1fb60a536a517237d3fd2372da4230199aa37249eb"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/opcua_server.py",
+      "bytes": 16083,
+      "sha256": "6ef219ab619aa7c46a438b4394256c4e734f3c339e8eb2984744e7cc7818792d"
+    },
+    {
+      "path": "gateway_runtime/goose_gateway/receiver.py",
+      "bytes": 8001,
+      "sha256": "da1ec01a351c7f0897ac0fdf2528d272ba8b1a2f4d94440ef0a4c9d7ec521e88"
+    },
+    {
+      "path": "gateway_runtime/goose_sender/__init__.py",
+      "bytes": 95,
+      "sha256": "9e149dd39cffff7778a76601f8036db6e95c3a15c6c361a86630fcacb9f3d1a9"
+    },
+    {
+      "path": "gateway_runtime/goose_sender/transport.py",
+      "bytes": 9200,
+      "sha256": "cacb646ffa2629427dc79d1c0a32c7b4944b15c62c2c000a0d92c2a68781a0f9"
+    },
+    {
+      "path": "gateway_runtime/run_gateway.py",
+      "bytes": 205,
+      "sha256": "079efa9e1a8d8ae8d99a0890356a11e20d10b4eb3081b8ad292f356d115d5b94"
     },
     {
       "path": "generated/base/kc-01.json",
@@ -172,21 +277,6 @@
       "sha256": "45f8203dda2a7616152bf154488b9e15e7706529e37ea594fe560f1100968b5b"
     },
     {
-      "path": "LICENSE-NOTICE.md",
-      "bytes": 619,
-      "sha256": "dc1247acdceb315de5f32f883e7f1fb02966b4030bea2776476e62d6db233218"
-    },
-    {
-      "path": "Makefile",
-      "bytes": 376,
-      "sha256": "8a07f57e515e28f8aa8348edbdd2619dd8808d1516a25f7c5b2912196abac603"
-    },
-    {
-      "path": "README.md",
-      "bytes": 9803,
-      "sha256": "bdb730b382139561df24fe4d632545a2fe9199770950169f4eb49889ffc9601d"
-    },
-    {
       "path": "requirements.txt",
       "bytes": 19,
       "sha256": "cb9e5058abe248be8579db704a1c9e30e655b30cb7d5dd093bebf97f44766591"
@@ -208,8 +298,8 @@
     },
     {
       "path": "scripts/deploy_lab.py",
-      "bytes": 13491,
-      "sha256": "a88d3c02f5d5ab2bc375f691308f398e3acb7ed7602810bfcec222b4e0dec2dd"
+      "bytes": 15507,
+      "sha256": "c9d24d0eefa70f4bbca89d00e4ef792977a0f9cdb8d33988cf6048280d9c4b95"
     },
     {
       "path": "scripts/gns3-goose-autostart.service",
@@ -398,28 +488,23 @@
     },
     {
       "path": "tools/gns3_autostart.py",
-      "bytes": 8583,
-      "sha256": "42acf92e45a179be0254c00538881af17e98ca68823204cf6171d6b3d2d96aa4"
+      "bytes": 8750,
+      "sha256": "74a6abb4d82ef50a3265b789661eada9e20e6684a13d775c3bbfd530345b8d97"
     },
     {
-      "path": "tools/kits/console-color-kit/console_color_helpers.c.txt",
-      "bytes": 1603,
-      "sha256": "757b8dbfeb65284c9a74dc6e9d65088ef8df50ec573f8aa8cfa0dc8852fa815d"
+      "path": "tools/goose_gateway_manager.py",
+      "bytes": 13740,
+      "sha256": "b43863e4c5b9a3cf0ca2c932c8857b770f976d922614579c4730e1c56fa26180"
     },
     {
-      "path": "tools/kits/console-color-kit/install_console_color.py",
-      "bytes": 5381,
-      "sha256": "6fcc277f7288dde2ec4823c70807126dc8c3bc6b88bfa8301ded6a8ae6aa9264"
+      "path": "tools/kits/console-color-kit-2/README.md",
+      "bytes": 8386,
+      "sha256": "dbe6311e8235d37da60f362d4ef8af9c1ea2627b093a2d05ddec6d08c698238a"
     },
     {
-      "path": "tools/kits/console-color-kit/README.md",
-      "bytes": 6361,
-      "sha256": "ac97f74cac4d1359d1db654458b82dfaaa3c54d7721721f21f5c8106c7345b7a"
-    },
-    {
-      "path": "tools/kits/console-color-kit/test_console_color.py",
-      "bytes": 5678,
-      "sha256": "45604b3930c325fbea2d7d6fe900149d848c4df261901d2aa4b8225e0157bb31"
+      "path": "tools/kits/console-color-kit-2/VERIFICATION.txt",
+      "bytes": 336,
+      "sha256": "56a94758cc4a0760240d5fb0108a4ddb21249c5513c116464fb8efea663df68a"
     },
     {
       "path": "tools/kits/console-color-kit-2/console_color_helpers.c.txt",
@@ -442,19 +527,39 @@
       "sha256": "6f426cd67ccadc82acaa986082e088d130d5891c7bc83c3f3b8a48e6030119f3"
     },
     {
-      "path": "tools/kits/console-color-kit-2/README.md",
-      "bytes": 8386,
-      "sha256": "dbe6311e8235d37da60f362d4ef8af9c1ea2627b093a2d05ddec6d08c698238a"
-    },
-    {
       "path": "tools/kits/console-color-kit-2/test_console_color.py",
       "bytes": 6080,
       "sha256": "4e43a6564eca3949cf24aff89fcf77af91a2425e15c81d04a40d9118bf006a48"
     },
     {
-      "path": "tools/kits/console-color-kit-2/VERIFICATION.txt",
-      "bytes": 336,
-      "sha256": "56a94758cc4a0760240d5fb0108a4ddb21249c5513c116464fb8efea663df68a"
+      "path": "tools/kits/console-color-kit/README.md",
+      "bytes": 6361,
+      "sha256": "ac97f74cac4d1359d1db654458b82dfaaa3c54d7721721f21f5c8106c7345b7a"
+    },
+    {
+      "path": "tools/kits/console-color-kit/console_color_helpers.c.txt",
+      "bytes": 1603,
+      "sha256": "757b8dbfeb65284c9a74dc6e9d65088ef8df50ec573f8aa8cfa0dc8852fa815d"
+    },
+    {
+      "path": "tools/kits/console-color-kit/install_console_color.py",
+      "bytes": 5381,
+      "sha256": "6fcc277f7288dde2ec4823c70807126dc8c3bc6b88bfa8301ded6a8ae6aa9264"
+    },
+    {
+      "path": "tools/kits/console-color-kit/test_console_color.py",
+      "bytes": 5678,
+      "sha256": "45604b3930c325fbea2d7d6fe900149d848c4df261901d2aa4b8225e0157bb31"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/README.md",
+      "bytes": 3288,
+      "sha256": "0abe33a39bddd4db31d681ccef361c18b4fae1f883f6d36d600da77faf4699fb"
+    },
+    {
+      "path": "tools/kits/file-logging-kit/VERIFICATION.json",
+      "bytes": 248,
+      "sha256": "5b0fb7fc9b7c1443a277855028fd77e8137bdc7d265dcea0ba08c23b643dfab0"
     },
     {
       "path": "tools/kits/file-logging-kit/install_file_logging.py",
@@ -497,19 +602,19 @@
       "sha256": "941a4aaf2b5f850495e9b460fe823bc1419ce7dadc8231279c11e73fb247d2d1"
     },
     {
-      "path": "tools/kits/file-logging-kit/README.md",
-      "bytes": 3288,
-      "sha256": "0abe33a39bddd4db31d681ccef361c18b4fae1f883f6d36d600da77faf4699fb"
-    },
-    {
-      "path": "tools/kits/file-logging-kit/VERIFICATION.json",
-      "bytes": 248,
-      "sha256": "5b0fb7fc9b7c1443a277855028fd77e8137bdc7d265dcea0ba08c23b643dfab0"
-    },
-    {
       "path": "tools/kits/log-import-core/DATABASE_PROPOSAL.md",
       "bytes": 6232,
       "sha256": "dec6df5f8ddcf3aab470ec0d691791233b89c7cd440eb7b154bddd1ea4e390af"
+    },
+    {
+      "path": "tools/kits/log-import-core/README.md",
+      "bytes": 7595,
+      "sha256": "c19a20e28a25e55c19acd411ce7271321bf776bace489a292489254e59ae1f72"
+    },
+    {
+      "path": "tools/kits/log-import-core/VERIFICATION.txt",
+      "bytes": 374,
+      "sha256": "eb5278e13742da6779652c0cae1fb4b379cb7c19f3d7bfa174de200b6483c6a1"
     },
     {
       "path": "tools/kits/log-import-core/inspect_collection.py",
@@ -522,19 +627,9 @@
       "sha256": "ce9a5005f82d961487595f4509f333670cc7a18fb8aca411e1719db4a396807f"
     },
     {
-      "path": "tools/kits/log-import-core/README.md",
-      "bytes": 7595,
-      "sha256": "c19a20e28a25e55c19acd411ce7271321bf776bace489a292489254e59ae1f72"
-    },
-    {
       "path": "tools/kits/log-import-core/tests/test_import_core.py",
       "bytes": 4787,
       "sha256": "7c12bca066146453b73993fc4310edccdbec8ee9c96bcc7571faeeb9910a61f0"
-    },
-    {
-      "path": "tools/kits/log-import-core/VERIFICATION.txt",
-      "bytes": 374,
-      "sha256": "eb5278e13742da6779652c0cae1fb4b379cb7c19f3d7bfa174de200b6483c6a1"
     },
     {
       "path": "tools/lab_devices.py",
@@ -553,8 +648,8 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 43601,
-      "sha256": "cf078cc3d8179a86d89b7fbd05b83017a4cf28fb286a81d5c86885677a2d7a1b"
+      "bytes": 49921,
+      "sha256": "2bf725648f3e759ec8544da4fad3e4dace3e9484b9352937d2e1edc3677da930"
     },
     {
       "path": "tools/live_link.py",
@@ -563,8 +658,8 @@
     },
     {
       "path": "tools/live_link_probe.py",
-      "bytes": 3939,
-      "sha256": "d5a67ea4e7009d854f57c6b54806699d3df94aba2bf989ca640a413d5e26d756"
+      "bytes": 4700,
+      "sha256": "53301f71b279409707c215b9d95b27fe7cd21e4dbc8b83991678385c159e7b5c"
     },
     {
       "path": "tools/live_monitor.py",
@@ -573,8 +668,8 @@
     },
     {
       "path": "tools/open_wireshark.py",
-      "bytes": 2745,
-      "sha256": "8eda3996c024ff2e40b534e38cc310e0ab67469f21f89df50d2459d124f04b38"
+      "bytes": 4172,
+      "sha256": "be2b602f10d457622da7b2581a5f4ab2a30fb86407962a7cb66c03ce1970e703"
     },
     {
       "path": "tools/verify_generated.py",
@@ -587,9 +682,9 @@
       "sha256": "a2445279fe333beb25adc00c98d4d9c550a8b6133aeefd869e52845b846101ca"
     },
     {
-      "path": "VERSION",
-      "bytes": 14,
-      "sha256": "64be06dba8e9fa60a99a47b041d1f52fb4981da25d8e72325bd0e2ad149baafb"
+      "path": "изменения.txt",
+      "bytes": 10858,
+      "sha256": "4e465bb636b0cdf7fe9c245e1ea4f9fc77fc417543c687f58b542fa81a137c01"
     }
   ],
   "local_patch": {

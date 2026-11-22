@@ -1141,7 +1141,32 @@
     const detailBody = element("div");
     details.append(element("summary", "", "Подробности"), detailBody);
     details.hidden = true;
-    overview.append(summary, flowTabs, flowContent, details);
+    const gatewaySection = element("section", "gp-gateway");
+    gatewaySection.hidden = true;
+    const gatewayStatus = element("dl", "gp-list gp-summary");
+    const gatewayFiles = element("div", "gp-gateway-files");
+    const gatewayInput = element("input");
+    gatewayInput.type = "file";
+    gatewayInput.accept = ".xml,text/xml,application/xml";
+    gatewayInput.multiple = true;
+    gatewayInput.setAttribute("aria-label", "Файлы NodeSet2");
+    const gatewayUpload = element("button", "gp-secondary", "Загрузить NodeSet2");
+    gatewayUpload.type = "button";
+    const gatewayStart = element("button", "gp-primary", "Запустить");
+    const gatewayStop = element("button", "gp-secondary", "Остановить");
+    const gatewayRestart = element("button", "gp-secondary", "Перезапустить");
+    const gatewayClear = element("button", "gp-secondary", "Удалить все");
+    const gatewayActions = element("div", "gp-actions");
+    gatewayActions.append(gatewayStart, gatewayStop, gatewayRestart, gatewayClear);
+    const gatewayMessage = element("p", "gp-result");
+    gatewayMessage.setAttribute("role", "status");
+    const gatewayDetails = element("details", "gp-overview-details");
+    gatewayDetails.open = true;
+    const gatewayLog = element("pre", "gp-gateway-log");
+    gatewayDetails.append(element("summary", "", "Журнал конвертера"), gatewayLog);
+    gatewaySection.append(element("h3", "", "GOOSE → OPC UA"), gatewayStatus, gatewayInput,
+      gatewayUpload, gatewayFiles, gatewayActions, gatewayMessage, gatewayDetails);
+    overview.append(summary, flowTabs, flowContent, gatewaySection, details);
     const footer = element("div", "gp-panel-footer");
     const datasetButton = element("button", "gp-primary", "Изменить значения");
     datasetButton.hidden = true;
@@ -1450,6 +1475,99 @@
     };
     selectStream.onchange = readDataset.onclick = () => runDatasetCommand(false);
     applyDataset.onclick = () => runDatasetCommand(true);
+    let gatewayBusy = false;
+    function renderGateway(data) {
+      const rows = [
+        ["Состояние", data.running ? `Работает · PID ${data.pid}` : "Остановлен"],
+        ["Endpoint", data.endpoint],
+        ["Захват", data.capture_iface],
+        ["Адрес OPC UA", data.bridge_address || "не назначен"],
+        ["NodeSet2", String(data.nodesets.length)],
+      ];
+      if (!data.available) rows.push(["Готовность", "Runtime или Python не найдены"]);
+      gatewayStatus.replaceChildren();
+      for (const [label, value] of rows) gatewayStatus.append(element("dt", "", label), element("dd", "", value));
+      gatewayFiles.replaceChildren();
+      if (!data.nodesets.length) {
+        gatewayFiles.append(element("p", "gp-muted", "NodeSet2 не загружен."));
+      }
+      for (const file of data.nodesets) {
+        const row = element("div", "gp-gateway-file");
+        const remove = element("button", "gp-remove", "×");
+        remove.type = "button";
+        remove.title = "Удалить NodeSet2";
+        remove.onclick = () => gatewayRun("remove_nodeset", {identifier: file.id},
+          `NodeSet2 «${file.name}» удалён.`);
+        row.append(element("span", "", `${file.name} · ${(file.bytes / 1024).toFixed(1)} КБ`), remove);
+        gatewayFiles.append(row);
+      }
+      gatewayStart.disabled = gatewayBusy || !data.available || data.running;
+      gatewayStop.disabled = gatewayBusy || !data.running;
+      gatewayRestart.disabled = gatewayBusy || !data.available;
+      gatewayClear.disabled = gatewayBusy || !data.nodesets.length;
+      gatewayUpload.disabled = gatewayBusy || !gatewayInput.files.length;
+      gatewayInput.disabled = gatewayBusy;
+      gatewayLog.textContent = data.log || "Журнал пуст.";
+    }
+    async function gatewayRun(action, extra, success) {
+      if (gatewayBusy) return false;
+      gatewayBusy = true;
+      gatewayMessage.className = "gp-result";
+      gatewayMessage.textContent = "Выполняется…";
+      for (const control of [gatewayInput, gatewayUpload, gatewayStart, gatewayStop, gatewayRestart, gatewayClear]) {
+        control.disabled = true;
+      }
+      try {
+        const result = await call(state.url + "/gateway", {action, ...extra}, AbortSignal.timeout(60000));
+        if (!cards.has(state)) return false;
+        state.model.gateway = result;
+        renderGateway(result);
+        gatewayMessage.className = "gp-result gp-ok";
+        gatewayMessage.textContent = success;
+        return true;
+      } catch (error) {
+        gatewayMessage.className = "gp-result gp-error";
+        gatewayMessage.textContent = error.name === "TimeoutError" ? "Время ожидания ответа истекло." : error.message;
+        return false;
+      } finally {
+        gatewayBusy = false;
+        if (state.model?.gateway) renderGateway(state.model.gateway);
+      }
+    }
+    function fileBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const parts = [];
+      for (let index = 0; index < bytes.length; index += 32768) {
+        parts.push(String.fromCharCode(...bytes.subarray(index, index + 32768)));
+      }
+      return btoa(parts.join(""));
+    }
+    gatewayUpload.onclick = async () => {
+      const files = [...gatewayInput.files];
+      if (!files.length) return;
+      for (const file of files) {
+        if (file.size > 8 * 1024 * 1024) {
+          gatewayMessage.className = "gp-result gp-error";
+          gatewayMessage.textContent = `Файл «${file.name}» больше 8 МиБ.`;
+          return;
+        }
+        const content = fileBase64(await file.arrayBuffer());
+        if (!await gatewayRun("upload_nodeset", {name: file.name, content},
+          `NodeSet2 «${file.name}» загружен.`)) return;
+      }
+      gatewayInput.value = "";
+    };
+    gatewayInput.onchange = () => {
+      gatewayUpload.disabled = !gatewayInput.files.length;
+    };
+    gatewayStart.onclick = () => gatewayRun("start", {}, "Конвертер запущен.");
+    gatewayStop.onclick = () => gatewayRun("stop", {}, "Конвертер остановлен.");
+    gatewayRestart.onclick = () => gatewayRun("restart", {}, "Конвертер перезапущен.");
+    gatewayClear.onclick = () => {
+      if (window.confirm("Удалить все загруженные NodeSet2?")) {
+        gatewayRun("clear_nodesets", {}, "Все NodeSet2 удалены.");
+      }
+    };
     details.ontoggle = () => {
       if (details.open && state.model) renderDetails(detailBody, state.model);
     };
@@ -1599,6 +1717,8 @@
           datasetButton.hidden = !streams.length;
         }
         renderSummary(summary, data);
+        gatewaySection.hidden = !(data.kind === "device" && data.title === "goose-04");
+        if (!gatewaySection.hidden && data.gateway) renderGateway(data.gateway);
         if (graphs) graphs.hidden = !data.tap;
         flowTabs.hidden = data.kind !== "device";
         if (data.kind === "device") updateFlow(data);

@@ -18,6 +18,7 @@ from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 from config_core import validate
+from goose_gateway_manager import DEVICE as GATEWAY_DEVICE, GatewayManager
 from lab_devices import DEVICE_NAME, device_lock, enroll_native_devices, read_devices, reserve_device, write_json
 from lab_metrics import TapHistory
 from lab_ovs import apply_bridge, read_bridge, validate_config as validate_ovs
@@ -154,6 +155,7 @@ class Panel:
         self.map_cached = (0, {})
         self.map_windows = {}
         self.wire = WireDatasets()
+        self.gateway = GatewayManager(self.args.root, self.args.state, self.args.project, self.args.bridge)
         bound = self.args.autostart_config or self.args.root / "configs/gns3-autostart.json"
         self.baseline = set(json.loads(bound.read_text(encoding="utf-8"))["nodes"])
         self.template_path = self.args.root / "generated/base/uso-02.json"
@@ -401,7 +403,8 @@ class Panel:
                 port_number = int(match.group(1))
         if port_number is None:
             return None
-        switch = next((node for node in nodes if node["node_id"] == self.args.ovs_node), None)
+        node_id = endpoint.get("node_id") or self.args.ovs_node
+        switch = next((node for node in nodes if node["node_id"] == node_id and node["node_type"] == "cloud"), None)
         if switch is None:
             return None
         for port in switch.get("properties", {}).get("ports_mapping", []):
@@ -411,10 +414,17 @@ class Panel:
 
     def tap_for(self, node, links):
         nodes = self.request("nodes")
+        clouds = {item["node_id"] for item in nodes if item["node_type"] == "cloud"}
         for link in links:
-            ids = {p["node_id"] for p in link["nodes"]}
-            if {node, self.args.ovs_node} == ids:
-                return self.ovs_tap(next(p for p in link["nodes"] if p["node_id"] == self.args.ovs_node), nodes)
+            sides = {p["node_id"]: p for p in link["nodes"]}
+            if node not in sides:
+                continue
+            for other, endpoint in sides.items():
+                if other == node or other not in clouds:
+                    continue
+                tap = self.ovs_tap(endpoint, nodes)
+                if tap:
+                    return tap
         return None
 
     def map_telemetry(self):
@@ -425,9 +435,10 @@ class Panel:
             all_nodes = self.request("nodes")
             self.enroll(all_nodes)
             nodes = {node["node_id"]: node["name"] for node in all_nodes}
+            clouds = {node["node_id"] for node in all_nodes if node["node_type"] == "cloud"}
             links = []
             for link in self.request("links"):
-                ovs_end = next((end for end in link["nodes"] if end["node_id"] == self.args.ovs_node), None)
+                ovs_end = next((end for end in link["nodes"] if end["node_id"] in clouds), None)
                 if ovs_end is None:
                     continue
                 tap = self.ovs_tap(ovs_end, all_nodes)
@@ -557,15 +568,19 @@ class Panel:
             telemetry = (self.live_device(element["name"], self.tap_for(item, links), initial["subscriptions"],
                                          initial["experiment"]["experiment_id"], initial["publications"])
                          if live and element["status"] == "started" else None)
+            gateway = self.gateway_status(item) if element["name"] == GATEWAY_DEVICE else None
             return dict(kind="device", title=element["name"], status=element["status"], initial=initial,
-                        adapters=element["properties"]["adapters"], telemetry=telemetry)
+                        adapters=element["properties"]["adapters"], telemetry=telemetry, gateway=gateway)
 
-        nodes = {node["node_id"]: node for node in self.request("nodes")}
+        node_items = self.request("nodes")
+        nodes = {node["node_id"]: node for node in node_items}
+        clouds = {identifier for identifier, node in nodes.items() if node["node_type"] == "cloud"}
         ends = [{"name": nodes[p["node_id"]]["name"], "port": p["label"]["text"]} for p in element["nodes"]]
-        tap = next((p["label"]["text"] for p in element["nodes"] if p["node_id"] == self.args.ovs_node), None)
+        cloud_end = next((p for p in element["nodes"] if p["node_id"] in clouds), None)
+        tap = self.ovs_tap(cloud_end, node_items) if cloud_end else None
         streams = []
         if tap:
-            device = next(side["node_id"] for side in element["nodes"] if side["node_id"] != self.args.ovs_node)
+            device = next(side["node_id"] for side in element["nodes"] if side is not cloud_end)
             try:
                 cfg = self.device_config(nodes[device]["name"], device)
                 streams = [s["stream_id"] for s in cfg["publications"] + cfg["subscriptions"]]
@@ -606,6 +621,56 @@ class Panel:
                 json.dump(updated, f, ensure_ascii=False, indent=2, allow_nan=False)
             Path(f.name).replace(path)
             return dict(updated, errors=[])
+
+    def gateway_node(self, item):
+        node = self.identify("node", item)
+        if node["name"] != GATEWAY_DEVICE:
+            raise LookupError("Конвертер GOOSE → OPC UA доступен только для goose-04.")
+        config = self.device_config(node["name"], item)
+        if config["device"]["device_id"] != GATEWAY_DEVICE:
+            raise ValueError("Профиль goose-04 изменился.")
+        publication = next((row for row in config["publications"]
+                            if row["stream_id"] == "goose-04.status"), None)
+        if publication is None:
+            raise ValueError("В профиле goose-04 нет потока goose-04.status.")
+        goose = publication["goose"]
+        expected = {"appid": 1100, "destination_mac": "01:0c:cd:01:00:12",
+                    "gocb_ref": "goose-04/LLN0$GO$gcbStatus", "conf_rev": 1}
+        if any(goose.get(key) != value for key, value in expected.items()):
+            raise ValueError("Параметры потока goose-04 отличаются от настроек конвертера.")
+        if [row["name"] for row in publication["dataset"]] != ["status_1", "status_2"]:
+            raise ValueError("DataSet goose-04 отличается от настроек конвертера.")
+        return node
+
+    def gateway_status(self, item):
+        self.gateway_node(item)
+        return self.gateway.status()
+
+    def gateway_command(self, item, body):
+        self.gateway_node(item)
+        if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+            raise ValueError("Ожидается действие конвертера.")
+        action = body["action"]
+        if action == "upload_nodeset":
+            if set(body) != {"action", "name", "content"}:
+                raise ValueError("Для загрузки нужны name и content.")
+            return self.gateway.upload_nodeset(body["name"], body["content"])
+        if action == "remove_nodeset":
+            if set(body) != {"action", "identifier"}:
+                raise ValueError("Для удаления нужен identifier.")
+            return self.gateway.remove_nodeset(body["identifier"])
+        if action in {"start", "stop", "restart", "clear_nodesets"}:
+            if set(body) != {"action"}:
+                raise ValueError("Команда не принимает дополнительных параметров.")
+            if action == "start":
+                return self.gateway.start()
+            if action == "stop":
+                return self.gateway.stop()
+            if action == "restart":
+                self.gateway.stop()
+                return self.gateway.start()
+            return self.gateway.clear_nodesets()
+        raise ValueError("Неизвестное действие конвертера.")
 
 
 def handler(panel):
@@ -660,6 +725,8 @@ def handler(panel):
                     return self.start_capture(str(UUID(parts[3])))
                 if len(parts) == 5 and parts[:3] == ["panel", panel.args.project, "node"] and parts[4] == "dataset":
                     return self.dataset_command(str(UUID(parts[3])), save, address.query)
+                if len(parts) == 5 and parts[:3] == ["panel", panel.args.project, "node"] and parts[4] == "gateway":
+                    return self.gateway_endpoint(str(UUID(parts[3])), save)
                 if len(parts) != 4 or parts[0] != "panel" or parts[1] != panel.args.project or parts[2] not in {"node", "link"}:
                     raise LookupError("Маршрут не найден.")
                 group, item = parts[2], str(UUID(parts[3]))
@@ -743,6 +810,19 @@ def handler(panel):
             except subprocess.SubprocessError:
                 return self.reply(503, {"error": "Устройство не ответило на команду. Проверьте режим управления и обновите значения."})
             return self.reply(409 if "error" in result else 200, result)
+
+        def gateway_endpoint(self, item, save):
+            body = None
+            if save:
+                if self.headers.get_content_type() != "application/json":
+                    return self.reply(415, {"error": "Требуется application/json."})
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 12582912:
+                    return self.reply(413, {"error": "Максимальный размер запроса 12 МиБ."})
+                body = json.loads(self.rfile.read(size))
+                json.dumps(body, allow_nan=False)
+            result = panel.gateway_command(item, body) if save else panel.gateway_status(item)
+            return self.reply(200, result)
 
         def download_pcap(self, item):
             link = panel.identify("link", item)
