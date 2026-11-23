@@ -25,6 +25,11 @@ svg.gp-compact g.node text.label { font-size: 12px; font-weight: 600; }
 .gp-panel.gp-create { left: 76px; right: auto; top: 104px; }
 .gp-config-entry { left: 153px; }
 .gp-graph-entry { left: 262px; }
+.gp-card-list { left: 345px; }
+.gp-table-entry { left: 427px; }
+.gp-card-list summary { cursor: pointer; }
+.gp-card-list div { display: grid; gap: 4px; margin-top: 6px; max-height: 45vh; overflow: auto; }
+.gp-card-list button { text-align: left; cursor: pointer; }
 .gp-config-entry[aria-pressed="true"] { background: #2266c2; border-color: #2266c2; }
 body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.link:not(:hover) :is(rect, text)[class^="status_"] {
   visibility: hidden;
@@ -52,8 +57,44 @@ body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.lin
 .gp-canvas-cards { position: fixed; inset: 0; z-index: 997; pointer-events: none; }
 .gp-panel.gp-canvas-card {
   position: absolute; right: auto; pointer-events: auto;
-  transform: scale(var(--gp-map-scale, 1)); transform-origin: top left;
+  transform: scale(var(--gp-card-scale, 1)); transform-origin: top left;
+  box-sizing: border-box;
+  width: var(--gp-card-width, var(--gp-default-width, min(276px, calc(100vw - 24px))));
+  height: var(--gp-card-height, auto);
+  max-height: var(--gp-card-fit-height, var(--gp-card-height, var(--gp-default-height, min(58vh, calc(100vh - 80px)))));
 }
+.gp-panel.gp-config-workspace.gp-canvas-card {
+  --gp-default-width: min(485px, calc(100vw - 24px)); --gp-default-height: min(70vh, calc(100vh - 119px));
+}
+.gp-panel.gp-editing.gp-canvas-card:not(.gp-config-workspace) {
+  --gp-default-width: min(344px, calc(100vw - 24px)); --gp-default-height: calc(100vh - 80px);
+}
+.gp-panel.gp-graphs.gp-canvas-card {
+  --gp-default-width: min(365px, calc(100vw - 94px)); --gp-default-height: min(70vh, calc(100vh - 120px));
+}
+.gp-panel.gp-traffic-card.gp-canvas-card {
+  --gp-default-width: min(358px, calc(100vw - 24px));
+}
+.gp-traffic-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.gp-traffic-table th, .gp-traffic-table td {
+  padding: 7px 5px; border-bottom: 1px solid #9db5c650; text-align: right;
+}
+.gp-traffic-table th:first-child { text-align: left; }
+.gp-traffic-table td { white-space: nowrap; }
+.gp-panel.gp-canvas-card.gp-collapsed { height: auto; max-height: none; }
+.gp-collapsed > :not(header) { display: none !important; }
+.gp-card-controls { display: flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: 6px; }
+.gp-card-controls .gp-card-button {
+  background: transparent; color: inherit; border: 1px solid transparent; border-radius: 4px;
+  padding: 2px 3px; min-width: 16px; font-size: 11px;
+}
+.gp-card-controls .gp-card-button:hover { border-color: #8ea6b8; }
+.gp-card-controls .gp-card-button[aria-pressed="true"] { background: #236b9d; color: #fff; }
+.gp-card-resize {
+  position: absolute; bottom: 0; right: 0; cursor: nwse-resize; padding: 0 2px;
+  color: #64859c; touch-action: none; user-select: none;
+}
+.gp-draft-status { font-weight: 600; margin: 5px 0 0; }
 .gp-canvas-card .gp-card-handle { cursor: grab; user-select: none; touch-action: none; }
 .gp-canvas-card .gp-card-handle:active { cursor: grabbing; }
 .gp-workspace-nav { display: grid; gap: 8px; padding: 6px 11px 8px; border-bottom: 1px solid #9db5c650; }
@@ -151,3 +192,16 @@ body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.lin
   .gp-head h2, .gp-section h3, .gp-list dd, .gp-json { color: #ebf3fc; }
   .gp-list dt, .gp-muted, .gp-eyebrow, .gp-secondary, .gp-close, .gp-back, .gp-overview-details > summary { color: #b5cae0; }
 }
+
+.gp-delivery h3 { font-size: .9rem; }
+.gp-delivery-table th { overflow-wrap: anywhere; }
+.gp-delivery-table small { display: block; font-weight: 400; }
+.gp-delivery-point { fill: #147d79; }
+
+.gp-history-entry { left: 552px; }
+.gp-history { width: min(900px, 92vw); max-height: 86vh; padding: 0; border: 1px solid #9db5c6; border-radius: 8px; }
+.gp-history::backdrop { background: #15233a55; }
+.gp-history .gp-body { max-height: 76vh; }
+.gp-history-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.gp-history-filters[hidden] { display: none; }
+.gp-history-files { margin-top: 12px; }

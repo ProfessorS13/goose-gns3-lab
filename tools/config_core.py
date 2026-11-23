@@ -72,7 +72,7 @@ def _stream_errors(streams):
     return errors
 
 
-def validate(document):
+def validate(document, *, allow_empty_device=False):
     try:
         _finite(document)
         if not isinstance(document, dict): return ["expected root object"]
@@ -86,7 +86,7 @@ def validate(document):
             pubs, subs = document["publications"], document["subscriptions"]
             errors += _stream_errors(pubs + subs)
             did = document["device"]["device_id"]
-            if not pubs and not subs: errors.append("device has no streams")
+            if not pubs and not subs and not allow_empty_device: errors.append("device has no streams")
             for s in pubs:
                 if s["publisher"] != did: errors.append("publication publisher mismatch")
             for s in subs:

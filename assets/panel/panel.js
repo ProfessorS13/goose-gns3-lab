@@ -24,6 +24,9 @@
   let addDeviceForm;
   let configButton;
   let graphButton;
+  let trafficTableButton;
+  let historyButton;
+  let historyDialog;
   let configuredNodes = [];
 
   function svgElement(tag, attrs) {
@@ -119,20 +122,36 @@
     if (!matrix) return;
     const scale = Math.hypot(matrix.a, matrix.b);
     if (!scale) return;
-    cardLayer.style.setProperty("--gp-map-scale", scale);
-    for (const {panel, point} of cards) {
+    const viewport = observedMap.getBoundingClientRect();
+    for (const card of cards) {
+      const {panel, point, size} = card;
       if (!point) continue;
       const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix);
-      panel.style.left = screen.x + "px";
-      panel.style.top = screen.y + "px";
+      panel.style.setProperty("--gp-card-width", size.width ? size.width + "px" : "");
+      panel.style.setProperty("--gp-card-height", size.height ? size.height + "px" : "");
+      const right = Math.min(viewport.right, window.innerWidth) - 8;
+      const bottom = Math.min(viewport.bottom, window.innerHeight) - 8;
+      const left = Math.max(viewport.left, 0);
+      const top = Math.max(viewport.top, 100);
+      const visibleAnchor = screen.x >= left && screen.x < right && screen.y >= top && screen.y < bottom;
+      const zoom = size.auto
+        ? Math.max(0.7, Math.min(scale, (visibleAnchor ? right - screen.x : right - left) / panel.offsetWidth))
+        : scale * size.zoom;
+      panel.style.setProperty("--gp-card-scale", zoom);
+      panel.style.setProperty("--gp-card-fit-height", size.auto
+        ? Math.max(150, (visibleAnchor ? bottom - screen.y : bottom - top) / zoom) + "px" : "");
+      panel.style.left = (size.auto && visibleAnchor
+        ? Math.max(left, Math.min(screen.x, right - panel.offsetWidth * zoom)) : screen.x) + "px";
+      panel.style.top = (size.auto && visibleAnchor
+        ? Math.max(top, Math.min(screen.y, bottom - panel.offsetHeight * zoom)) : screen.y) + "px";
     }
   }
 
   function saveCards() {
     if (!cardProject) return;
     try {
-      const layout = [...cards].map(({kind, id, point, graph, configure, flow, editor}) =>
-        ({kind, id, point: point && {x: point.x, y: point.y}, graph, configure, flow, editor}));
+      const layout = [...cards].map(({kind, id, point, graph, trafficLink, configure, flow, editor, size}) =>
+        ({kind, id, point: point && {x: point.x, y: point.y}, graph, trafficLink, configure, flow, editor, size}));
       localStorage.setItem("goose-lab-cards:" + cardProject, JSON.stringify(layout));
     } catch {
       // The canvas remains usable when browser storage is unavailable.
@@ -145,7 +164,106 @@
     for (const item of cards) item.panel.style.zIndex = item === card ? cards.size : layer++;
   }
 
-  function mountCard(card, header) {
+  let cardList;
+  function fitWorkspace(includeCards) {
+    const map = observedMap;
+    const canvas = map?.querySelector("g.canvas");
+    // GNS3 Web 2.2 binds its map context to the SVG canvas through D3.
+    const context = canvas?.__data__;
+    const nativeZoom = ["Reset zoom", "Zoom out"].map(label => document.querySelector(`button[mattooltip="${label}"]`));
+    if (!context?.transformation || typeof context.getZeroZeroTransformationPoint !== "function"
+        || nativeZoom.some(button => !button)) {
+      throw new Error("Обзор недоступен в этой версии GNS3 Web.");
+    }
+    const matrix = mapMatrix();
+    const mapMatrixInverse = map.getScreenCTM()?.inverse();
+    if (!matrix || !mapMatrixInverse) throw new Error("Карта ещё загружается.");
+    const inverse = matrix.inverse();
+    const items = [...canvas.querySelectorAll("g.node[node_id], g.drawing[drawing_id]")].map(node => {
+      const rect = node.getBoundingClientRect();
+      const origin = new DOMPoint(rect.left, rect.top).matrixTransform(inverse);
+      const end = new DOMPoint(rect.right, rect.bottom).matrixTransform(inverse);
+      return {x: origin.x, y: origin.y, width: end.x - origin.x, height: end.y - origin.y, zoom: 1};
+    });
+    if (includeCards) {
+      for (const {point, panel, size} of cards) {
+        if (!point) continue;
+        items.push({x: point.x, y: point.y, width: panel.offsetWidth, height: panel.offsetHeight,
+          zoom: size.auto ? 1 : size.zoom, auto: size.auto});
+      }
+    }
+    if (!items.length) return "Полотно пока пусто.";
+    const viewport = map.getBoundingClientRect();
+    const left = Math.max(78, viewport.left) + 16;
+    const top = Math.max(106, viewport.top) + 16;
+    const right = Math.min(window.innerWidth, viewport.right) - 16;
+    const bottom = Math.min(window.innerHeight, viewport.bottom) - 16;
+    function bounds(scale) {
+      const zoom = item => item.auto ? Math.max(0.7, scale) : scale * item.zoom;
+      return {
+        left: Math.min(...items.map(item => item.x * scale)),
+        top: Math.min(...items.map(item => item.y * scale)),
+        right: Math.max(...items.map(item => item.x * scale + item.width * zoom(item))),
+        bottom: Math.max(...items.map(item => item.y * scale + item.height * zoom(item))),
+      };
+    }
+    let step = 10;
+    let box;
+    let fits;
+    for (; step >= 1; step--) {
+      box = bounds(step / 10);
+      fits = box.right - box.left <= right - left && box.bottom - box.top <= bottom - top;
+      if (fits) break;
+    }
+    nativeZoom[0].click();
+    for (let index = 10; index > Math.max(1, step); index--) nativeZoom[1].click();
+    const x = (left + right - box.left - box.right) / 2;
+    const y = (top + bottom - box.top - box.bottom) / 2;
+    const target = new DOMPoint(x, y).matrixTransform(mapMatrixInverse);
+    const zero = context.getZeroZeroTransformationPoint();
+    context.transformation.x = target.x - zero.x;
+    context.transformation.y = target.y - zero.y;
+    canvas.setAttribute("transform", `translate(${target.x}, ${target.y}) scale(${context.transformation.k})`);
+    requestLayout();
+    return fits ? "" : "Достигнут минимальный масштаб. Часть содержимого выходит за видимую область.";
+  }
+
+  function jumpToCard(card) {
+    const viewport = observedMap.getBoundingClientRect();
+    const bounds = card.panel.getBoundingClientRect();
+    const top = Math.max(105, viewport.top);
+    const left = Math.max(70, viewport.left);
+    const right = Math.min(window.innerWidth, viewport.right);
+    const bottom = Math.min(window.innerHeight, viewport.bottom);
+    if (bounds.left < left || bounds.right > right || bounds.top < top || bounds.bottom > bottom) {
+      card.point = mapPoint(Math.max(left + 8, (left + right - bounds.width) / 2),
+        Math.max(top + 8, (top + bottom - bounds.height) / 2)) || card.point;
+      positionPanel();
+      saveCards();
+    }
+    focusCard(card);
+    card.panel.querySelector("header button").focus({preventScroll: true});
+  }
+
+  function renderCardList() {
+    if (!cardList?.open) return;
+    const body = cardList.querySelector(".gp-card-list-items");
+    body.replaceChildren();
+    if (!cards.size) body.append(element("span", "", "Нет открытых карточек"));
+    for (const card of cards) {
+      const name = card.panel.querySelector("h2").textContent;
+      const link = card.panel.querySelector(":is(.gp-graphs, .gp-traffic-card) select")?.selectedOptions[0]?.textContent;
+      const entry = element("button", "", link ? `${name} · ${link}` : name);
+      entry.type = "button";
+      entry.onclick = () => {
+        cardList.open = false;
+        jumpToCard(card);
+      };
+      body.append(entry);
+    }
+  }
+
+  function mountCard(card, header, savedSize = {}) {
     const {panel} = card;
     if (!cardLayer) {
       cardLayer = element("div", "gp-canvas-cards");
@@ -154,6 +272,14 @@
     cardLayer.append(panel);
     panel.classList.add("gp-canvas-card");
     header.classList.add("gp-card-handle");
+    card.size = {
+      zoom: Number.isFinite(savedSize?.zoom) ? Math.max(0.6, Math.min(1.8, savedSize.zoom)) : 1,
+      auto: savedSize?.auto === true,
+      width: Number.isFinite(savedSize?.width) ? savedSize.width : null,
+      height: Number.isFinite(savedSize?.height) ? savedSize.height : null,
+      collapsed: savedSize?.collapsed === true,
+    };
+    addCardControls(card, header);
     if (!card.point) {
       const map = observedMap.getBoundingClientRect();
       const node = card.kind === "node"
@@ -187,6 +313,7 @@
     cards.add(card);
     focusCard(card);
     positionPanel();
+    renderCardList();
     panel.addEventListener("pointerdown", () => focusCard(card));
     header.addEventListener("pointerdown", event => {
       if (event.button !== 0 || event.target.closest("button")) return;
@@ -210,12 +337,73 @@
     });
   }
 
+  function addCardControls(card, header) {
+    const {panel, size} = card;
+    const controls = element("div", "gp-card-controls");
+    const button = (text, label, action) => {
+      const control = element("button", "gp-card-button", text);
+      control.type = "button";
+      control.title = label;
+      control.setAttribute("aria-label", label);
+      control.onclick = action;
+      controls.append(control);
+      return control;
+    };
+    function refresh() {
+      manual.textContent = Math.round(size.zoom * 100) + "%";
+      auto.setAttribute("aria-pressed", String(size.auto));
+      collapse.textContent = size.collapsed ? "▾" : "▴";
+      collapse.setAttribute("aria-expanded", String(!size.collapsed));
+      panel.classList.toggle("gp-collapsed", size.collapsed);
+      positionPanel();
+      saveCards();
+    }
+    function zoom(value) {
+      size.auto = false;
+      size.zoom = Math.max(0.6, Math.min(1.8, Math.round(value * 10) / 10));
+      refresh();
+    }
+    button("−", "Уменьшить масштаб карточки", () => zoom(size.zoom - 0.1));
+    const manual = button("100%", "Сбросить масштаб карточки", () => zoom(1));
+    button("+", "Увеличить масштаб карточки", () => zoom(size.zoom + 0.1));
+    const auto = button("Авто", "Подогнать карточку под видимую область", () => { size.auto = !size.auto; refresh(); });
+    const collapse = button("▴", "Свернуть или развернуть карточку", () => { size.collapsed = !size.collapsed; refresh(); });
+    controls.append(header.lastElementChild);
+    header.append(controls);
+    const grip = element("div", "gp-card-resize", "◢");
+    grip.title = "Изменить ширину и высоту карточки";
+    grip.setAttribute("aria-hidden", "true");
+    panel.append(grip);
+    grip.onpointerdown = event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const scale = panel.getBoundingClientRect().width / panel.offsetWidth;
+      const width = panel.offsetWidth, height = panel.offsetHeight;
+      const x = event.clientX, y = event.clientY;
+      grip.setPointerCapture(event.pointerId);
+      grip.onpointermove = move => {
+        if (move.pointerId !== event.pointerId) return;
+        size.auto = false;
+        size.width = Math.max(260, Math.min(1000, width + (move.clientX - x) / scale));
+        size.height = Math.max(160, Math.min(1000, height + (move.clientY - y) / scale));
+        positionPanel();
+      };
+      grip.onlostpointercapture = () => { grip.onpointermove = null; refresh(); };
+    };
+    manual.textContent = Math.round(size.zoom * 100) + "%";
+    auto.setAttribute("aria-pressed", String(size.auto));
+    collapse.textContent = size.collapsed ? "▾" : "▴";
+    collapse.setAttribute("aria-expanded", String(!size.collapsed));
+    panel.classList.toggle("gp-collapsed", size.collapsed);
+  }
+
   function closeCard(card) {
     if (!cards.delete(card)) return;
     clearTimeout(card.timer);
     card.panel.remove();
     if (activeCard === card) activeCard = [...cards].at(-1);
     saveCards();
+    renderCardList();
   }
 
   function loadCards(project) {
@@ -228,13 +416,18 @@
     for (const item of layout) {
       if (!item || !Number.isFinite(item.point?.x) || !Number.isFinite(item.point?.y)) continue;
       if (item.kind === "graph") openGraphs(project, undefined, item);
+      else if (item.kind === "traffic-table") openTrafficTable(item);
       else if (item.kind === "node" && configuredNodes.some(node => node.id === item.id))
         openPanel(project, "node", item.id, item.configure === true, item);
     }
   }
 
+  function formatTraffic(value) {
+    return Number.isFinite(value) ? rateFormat.format(value) : "—";
+  }
+
   function linkLabelText(model) {
-    const rate = index => model.rates ? rateFormat.format(model.rates[index] * 1000) : "—";
+    const rate = index => formatTraffic(model.sample?.speed?.[index]);
     const speed = model.show_rate ? `↑${rate(0)} ↓${rate(1)} кбит/с` : "";
     const datasets = model.show_datasets && model.datasets.length ? `${model.datasets.length} пот.` : "";
     return [speed, datasets].filter(Boolean).join(" · ");
@@ -360,6 +553,7 @@
     setTimeout(() => { if (path.isConnected) linkMenu(path, clientX, clientY); }, 0);
   }, true);
 
+  let liveMapSamples = {};
   async function refreshMap() {
     try {
       const project = window.location.pathname.match(projectPattern);
@@ -372,6 +566,12 @@
         addDeviceForm?.remove();
         configButton?.remove();
         graphButton?.remove();
+        trafficTableButton?.remove();
+        trafficTableButton = undefined;
+        historyButton?.remove();
+        historyDialog?.close();
+        cardList?.remove();
+        cardList = undefined;
         if (cardProject && project?.[1] !== cardProject) {
           cardProject = undefined;
           for (const card of cards) closeCard(card);
@@ -381,6 +581,7 @@
         configuredNodes = [];
         observedMap = map;
         deviceStatuses = {};
+        liveMapSamples = {};
       }
       if (!map || document.hidden) return;
       let data;
@@ -395,11 +596,13 @@
         if (data.nodes && !addDeviceButton) setupAddDevice(project[1], map);
         if (data.config_nodes && !cardProject) loadCards(project[1]);
         positionPanel();
+        liveMapSamples = data;
         drawLinkLabels(map, data);
         drawNodeStatuses(map, deviceStatuses);
+        for (const card of cards) card.updateTraffic?.();
       }
     } finally {
-      setTimeout(refreshMap, 1500);
+      setTimeout(refreshMap, 1000);
     }
   }
 
@@ -410,12 +613,12 @@
     return item;
   }
 
-  function drawTraffic(chart, data, metric) {
+  function drawTraffic(chart, data, metric, discrete = false) {
     const left = 48, right = 350, top = 8, bottom = 68;
     const values = data.samples.flatMap(sample => sample[metric] || []).filter(Number.isFinite);
     const peak = Math.max(1, ...values);
     const exponent = 10 ** Math.floor(Math.log10(peak));
-    const scale = Math.ceil(peak / exponent) * exponent;
+    const scale = metric === "delivery_pct" ? 100 : Math.ceil(peak / exponent) * exponent;
     chart.replaceChildren();
     function label(x, y, caption, anchor) {
       const text = svgElement("text", {x, y, "text-anchor": anchor});
@@ -430,6 +633,16 @@
     label(left, 87, `−${data.window_s} с`, "start");
     label((left + right) / 2, 87, `−${data.window_s / 2} с`, "middle");
     label(right, 87, "сейчас", "end");
+    if (discrete) {
+      for (const sample of data.samples) {
+        const value = sample[metric]?.[0];
+        if (!Number.isFinite(value)) continue;
+        const cx = right - (right - left) * (data.now - sample.at) / data.window_s;
+        const cy = bottom - (bottom - top) * value / scale;
+        chart.append(svgElement("circle", {cx, cy, r: 2.4, class: "gp-delivery-point"}));
+      }
+      return;
+    }
     for (const direction of [0, 1]) {
       let drawing = false;
       let path = "";
@@ -447,8 +660,183 @@
       }
       chart.append(svgElement("path", {d: path, class: `gp-chart-series gp-series-${direction}`}));
     }
-    const latest = data.samples.at(-1);
-    return latest && data.now - latest.at <= 6 ? latest[metric] : undefined;
+  }
+
+  const trafficMetrics = [
+    ["speed", "Скорость · кбит/с"], ["packets", "Пакеты · пак/с"], ["drops", "Локальные дропы TAP · за интервал"],
+  ];
+
+  function trafficTableView() {
+    const table = element("table", "gp-traffic-table");
+    const headerRow = table.createTHead().insertRow();
+    for (const label of ["Метрика", "К OVS", "От OVS"]) {
+      const heading = element("th", "", label);
+      heading.scope = "col";
+      headerRow.append(heading);
+    }
+    const tableBody = table.createTBody();
+    const rows = new Map();
+    for (const [key, title] of trafficMetrics) {
+      const row = tableBody.insertRow();
+      const heading = element("th", "", title);
+      heading.scope = "row";
+      row.append(heading);
+      rows.set(key, [row.insertCell(), row.insertCell()]);
+    }
+    return {table, update(sample) {
+      for (const [metric, cells] of rows) {
+        cells.forEach((cell, index) => { cell.textContent = formatTraffic(sample?.[metric]?.[index]); });
+      }
+    }};
+  }
+
+  const deliveryMetrics = [
+    ["delay_p95", "Задержка p95 · мкс", sample => sample?.delay?.p95_us],
+    ["jitter_p95", "Джиттер p95 · мкс", sample => sample?.jitter?.p95_us],
+    ["delivery_pct", "Доставка · %", sample => sample?.delivery_pct],
+  ];
+
+  function deliveryName(pair) {
+    return `${pair.publisher} → ${pair.subscriber} · ${pair.stream}`;
+  }
+
+  function deliveryStatus(sample) {
+    if (!sample || sample.status === "warming_up") return "Набор первого окна";
+    if (sample.status === "clock_step") return "Скачок часов ВМ · повторный набор";
+    if (sample.status === "capture_gap") return "Пауза захвата · повторный набор";
+    if (sample.status === "capture_error") return "Ошибка захвата";
+    if (sample.status === "no_window") return "Нет общей части захвата";
+    if (sample.status === "invalid") {
+      if (sample.capture_drops?.some(value => value === null || value > 0)) return "Неполная запись";
+      if (sample.undecoded_goose?.some(Boolean)) return "Ошибка декодирования";
+      if (sample.receiver_without_source) return `Выход без входной пары: ${sample.receiver_without_source}`;
+      if (sample.receiver_ambiguous || sample.ambiguous) return "Неоднозначные совпадения";
+      return "Обратный порядок меток";
+    }
+    if (sample.status === "no_frames") return "Нет кадров издателя";
+    return `${sample.observed}/${sample.sent} кадров · ${formatTraffic(sample.window_s)} с`;
+  }
+
+  function applicationStatus(application) {
+    const messages = {
+      journal_unavailable: "Журнал подписчика недоступен",
+      journal_warming: "Ожидание подтверждений журнала",
+      clock_uncertain: "Часы захвата и журнала не согласованы",
+      no_acceptance_evidence: "В журнале нет событий принятия",
+      invalid_capture: "Сверка недоступна для этого окна",
+    };
+    const details = [];
+    if (messages[application?.status]) details.push(messages[application.status]);
+    if (application?.unconfirmed) details.push(`Без подтверждения: ${application.unconfirmed}`);
+    if (application?.ambiguous) details.push(`Неоднозначно: ${application.ambiguous}`);
+    const transitions = {
+      SUBSCRIPTION_ACTIVATED: "Подписка активирована",
+      SUBSCRIPTION_EXPIRED: "Истёк TAL",
+      SUBSCRIPTION_RECOVERED: "Подписка восстановлена",
+    };
+    for (const name of new Set(application?.transitions?.map(event => event.event))) {
+      if (transitions[name]) details.push(transitions[name]);
+    }
+    return details.join(" · ");
+  }
+
+  function deliveryTableView() {
+    const section = element("section", "gp-delivery");
+    const status = element("p", "gp-muted");
+    const table = element("table", "gp-traffic-table gp-delivery-table");
+    const header = table.createTHead().insertRow();
+    for (const label of ["Поток", "Вход / выход / ПО", "P95, мкс", "Джиттер, мкс", "Доставка, %"]) {
+      const heading = element("th", "", label);
+      heading.scope = "col";
+      header.append(heading);
+    }
+    const body = table.createTBody();
+    section.append(element("h3", "", "Доставка GOOSE"), status, table);
+    let previous;
+    return {section, update(pairs) {
+      const signature = JSON.stringify(pairs);
+      if (signature === previous) return;
+      previous = signature;
+      table.hidden = !pairs.length;
+      status.hidden = !!pairs.length;
+      status.textContent = "Для линии нет настроенных пар издатель → подписчик.";
+      body.replaceChildren();
+      for (const pair of pairs) {
+        const row = body.insertRow();
+        const heading = element("th", "", pair.stream);
+        heading.scope = "row";
+        const sample = pair.latest;
+        const app = sample?.application;
+        heading.append(element("small", "", `${pair.publisher} → ${pair.subscriber}`));
+        if (sample?.status !== "ok") heading.append(element("small", "", deliveryStatus(sample)));
+        const detail = applicationStatus(app);
+        if (detail) heading.append(element("small", "", detail));
+        row.append(heading);
+        const networkValid = ["ok", "no_frames"].includes(sample?.status);
+        const counts = networkValid ? [sample.sent, sample.observed, app?.confirmed ?? "—"] : ["—", "—", "—"];
+        const countCell = row.insertCell();
+        countCell.textContent = counts.join(" / ");
+        if (sample?.status === "invalid" && sample.receiver_without_source) {
+          countCell.textContent = `${sample.sent} / ${sample.observed} / —`;
+        }
+        countCell.title = "Кадры на входном TAP / на выходном TAP / подтверждения подписчика";
+        if (app?.confirmed_by_run) {
+          for (const [run, count] of Object.entries(app.confirmed_by_run)) countCell.title += `\n${run}: ${count}`;
+        }
+        for (const [, , value] of deliveryMetrics) row.insertCell().textContent = formatTraffic(value(pair.latest));
+      }
+    }};
+  }
+
+  function openTrafficTable(layout = {}) {
+    const title = "Таблица метрик";
+    const panel = element("aside", "gp-panel gp-traffic-card");
+    panel.setAttribute("aria-label", title);
+    const header = element("header", "gp-head");
+    const close = element("button", "gp-close", "×");
+    close.type = "button";
+    close.setAttribute("aria-label", "Закрыть таблицу");
+    header.append(element("h2", "", title), close);
+    const body = element("div", "gp-body");
+    const picker = element("select");
+    const label = element("label", "gp-field");
+    label.append(element("span", "", "Линия к OVS"), picker);
+    const status = element("p", "gp-muted");
+    const view = trafficTableView();
+    const delivery = deliveryTableView();
+    body.append(label, status, view.table, delivery.section);
+    panel.append(header, body);
+    const card = {panel, kind: "traffic-table", point: layout.point, trafficLink: layout.trafficLink || null};
+    close.onclick = () => closeCard(card);
+    picker.onchange = () => {
+      card.trafficLink = picker.value;
+      card.updateTraffic();
+      saveCards();
+    };
+    card.updateTraffic = () => {
+      const links = liveMapSamples.traffic_links || [];
+      if (!card.trafficLink && links.length) {
+        card.trafficLink = links[0].id;
+        saveCards();
+      }
+      const current = links.find(link => link.id === card.trafficLink);
+      const signature = JSON.stringify([links, current ? null : card.trafficLink]);
+      if (signature !== picker.dataset.links) {
+        picker.replaceChildren(...links.map(link => new Option(`${link.name} ↔ OVS · ${link.tap}`, link.id)));
+        if (card.trafficLink && !current) picker.prepend(new Option("Выбранная линия недоступна", card.trafficLink));
+        picker.dataset.links = signature;
+      }
+      picker.value = card.trafficLink || "";
+      picker.disabled = !links.length;
+      const sample = current ? liveMapSamples[current.id]?.sample : null;
+      view.update(sample);
+      delivery.update(current ? liveMapSamples.delivery?.[current.id] || [] : []);
+      status.textContent = sample?.interval_s ? "Весь трафик TAP · интервал " + formatTraffic(sample.interval_s) + " с" :
+        current ? "Ожидание измерений TAP…" : links.length ? "Выбери доступную линию." : "Нет доступных линий для измерения.";
+    };
+    mountCard(card, header, layout.size);
+    card.updateTraffic();
+    if (!layout.point) saveCards();
   }
 
   function openGraphs(project, link, layout = {}) {
@@ -467,7 +855,7 @@
     const metricLabel = element("label", "gp-field");
     const metricPicker = element("select");
     metricPicker.replaceChildren(...[["all", "Все метрики"], ["speed", "Скорость"],
-      ["packets", "Пакеты в секунду"], ["drops", "Локальные дропы"]]
+      ["packets", "Пакеты в секунду"], ["drops", "Локальные дропы"], ...deliveryMetrics]
       .map(([key, title]) => new Option(title, key)));
     metricLabel.append(element("span", "", "Показывать"), metricPicker);
     const windowLabel = element("label", "gp-field");
@@ -483,9 +871,20 @@
     const plots = element("div");
     plots.hidden = true;
     plots.append(legend);
+    const trafficTable = element("details");
+    trafficTable.append(element("summary", "", "Таблица метрик"));
+    const tableView = trafficTableView();
+    trafficTable.append(tableView.table);
+    const deliveryTable = deliveryTableView();
+    trafficTable.append(deliveryTable.section);
+    plots.append(trafficTable);
+    const pairLabel = element("label", "gp-field");
+    const pairPicker = element("select");
+    pairLabel.append(element("span", "", "Доставка GOOSE · поток и пара"), pairPicker);
+    const deliveryInfo = element("p", "gp-muted");
     const charts = new Map();
-    for (const [key, title] of [["speed", "Скорость · кбит/с"], ["packets", "Пакеты · пак/с"],
-        ["drops", "Локальные дропы TAP · за интервал"]]) {
+    for (const [key, title] of [...trafficMetrics, ...deliveryMetrics]) {
+      if (key === deliveryMetrics[0][0]) plots.append(pairLabel, deliveryInfo);
       const section = element("section", "gp-chart");
       const row = element("div", "gp-chart-heading");
       const values = element("span", "gp-chart-values");
@@ -498,26 +897,69 @@
     body.append(plots);
     panel.append(header, body);
     const graph = {link: layout.graph?.link || link || null,
-      metric: layout.graph?.metric || "all", window: Number(layout.graph?.window) || 120};
+      metric: layout.graph?.metric || "all", window: Number(layout.graph?.window) || 120,
+      pair: layout.graph?.pair || null};
     const card = {panel, kind: "graph", point: layout.point, graph};
-    mountCard(card, header);
+    mountCard(card, header, layout.size);
     if (!layout.point) saveCards();
     metricPicker.value = graph.metric;
     windowPicker.value = graph.window;
     let version = 0;
     let latest;
     close.onclick = () => closeCard(card);
+    card.updateTraffic = draw;
     function draw() {
       if (!latest) return;
+      const sample = liveMapSamples[graph.link]?.sample;
+      tableView.update(sample);
       const window = Math.min(graph.window, latest.window_s);
-      const data = {...latest, window_s: window, samples: latest.samples.filter(sample => sample.at >= latest.now - window)};
+      const now = Math.max(latest.now, sample?.at ?? 0);
+      const samples = latest.samples.filter(point => point.at >= now - window && (!sample || point.at < sample.at));
+      if (sample) samples.push(sample);
+      const data = {...latest, now, window_s: window, samples};
+      const history = latest.delivery || [];
+      const current = liveMapSamples.delivery ? liveMapSamples.delivery[graph.link] || [] : history;
+      deliveryTable.update(current);
+      const pair = current.find(item => item.id === graph.pair) || current[0];
+      const signature = JSON.stringify(current.map(item => [item.id, deliveryName(item)]));
+      if (signature !== pairPicker.dataset.pairs) {
+        pairPicker.replaceChildren(...current.map(item => new Option(deliveryName(item), item.id)));
+        pairPicker.dataset.pairs = signature;
+      }
+      pairPicker.value = pair?.id || "";
+      const showDelivery = graph.metric === "all" || deliveryMetrics.some(([key]) => key === graph.metric);
+      pairLabel.hidden = !showDelivery || !pair;
+      deliveryInfo.hidden = !showDelivery;
+      const latestWindow = pair?.latest;
+      deliveryInfo.textContent = pair ? deliveryStatus(latestWindow) :
+        "Для линии нет настроенных пар издатель → подписчик.";
+      legend.hidden = showDelivery && graph.metric !== "all";
       for (const [metric, {chart, values, section}] of charts) {
+        const definition = deliveryMetrics.find(([key]) => key === metric);
+        if (definition) {
+          section.hidden = !pair || (graph.metric !== "all" && graph.metric !== metric);
+          if (section.hidden) continue;
+          const value = definition[2];
+          const points = history.find(item => item.id === pair.id)?.samples || [];
+          const windows = new Map((latestWindow ? points : []).map(point => [point.at, point]));
+          if (latestWindow) windows.set(latestWindow.at, latestWindow);
+          const deliveryNow = Math.max(now, latestWindow?.at ?? 0);
+          const series = [...windows.values()].filter(point => point.at >= deliveryNow - window)
+            .map(point => ({at: point.at, [metric]: [value(point)]}));
+          drawTraffic(chart, {...data, now: deliveryNow, samples: series}, metric, true);
+          values.textContent = formatTraffic(value(latestWindow));
+          continue;
+        }
+        const current = sample?.[metric];
+        const display = index => formatTraffic(current?.[index]);
         section.hidden = graph.metric !== "all" && graph.metric !== metric;
         if (section.hidden) continue;
-        const last = drawTraffic(chart, data, metric);
-        const display = index => Number.isFinite(last?.[index]) ? rateFormat.format(last[index]) : "—";
+        drawTraffic(chart, data, metric);
         values.textContent = `↑ ${display(0)}  ↓ ${display(1)}`;
       }
+      status.textContent = !graph.link ? "В проекте нет линий к OVS."
+        : sample?.interval_s ? "Весь трафик TAP · интервал " + formatTraffic(sample.interval_s) + " с"
+          : "Ожидание измерений TAP…";
     }
     function applyOptions() {
       graph.metric = metricPicker.value;
@@ -526,6 +968,11 @@
       saveCards();
     }
     metricPicker.onchange = windowPicker.onchange = applyOptions;
+    pairPicker.onchange = () => {
+      graph.pair = pairPicker.value;
+      draw();
+      saveCards();
+    };
     picker.onchange = () => {
       graph.link = picker.value;
       latest = undefined;
@@ -552,8 +999,6 @@
         picker.value = graph.link || "";
         picker.disabled = !graph.link;
         plots.hidden = !graph.link;
-        status.textContent = !graph.link ? "В проекте нет линий к OVS."
-          : data.samples.at(-1)?.speed ? "Весь трафик TAP" : "Ожидание измерений TAP…";
         latest = data;
         draw();
       } catch (error) {
@@ -565,6 +1010,153 @@
       if (cards.has(card) && request === version) card.timer = setTimeout(update, 2000);
     }
     update();
+  }
+
+  async function openHistory(project) {
+    if (historyDialog?.open) return;
+    const base = `${endpoint}/panel/${project}/history`;
+    const dialog = element("dialog", "gp-history");
+    historyDialog = dialog;
+    const header = element("header", "gp-head");
+    const heading = element("h2", "", "История опытов");
+    heading.id = "gp-history-title";
+    dialog.setAttribute("aria-labelledby", heading.id);
+    const close = element("button", "gp-close", "×");
+    close.setAttribute("aria-label", "Закрыть историю");
+    close.onclick = () => dialog.close();
+    header.append(heading, close);
+    const body = element("div", "gp-body");
+    const status = element("p", "gp-muted", "Загрузка…");
+    status.setAttribute("role", "status");
+    const filters = element("div", "gp-history-filters");
+    const select = (parent, title) => {
+      const label = element("label", "gp-field");
+      const control = element("select");
+      label.append(element("span", "", title), control);
+      parent.append(label);
+      return control;
+    };
+    const experiment = select(filters, "Опыт");
+    const run = select(filters, "Прогон");
+    filters.hidden = true;
+    const detail = element("div");
+    body.append(status, filters, detail);
+    dialog.append(header, body);
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+
+    function render(data, url) {
+      const pairs = data.report.pairs.flatMap(pair => pair.streams.map(stream => ({
+        stream, pair: `${stream.publisher} → ${pair.subscriber}`, tap: pair.tap,
+      })));
+      const rowFilters = element("div", "gp-history-filters");
+      const flow = select(rowFilters, "Поток");
+      const relation = select(rowFilters, "Издатель → подписчик");
+      for (const [control, values] of [[flow, pairs.map(row => row.stream.stream)],
+                                      [relation, pairs.map(row => row.pair)]]) {
+        control.append(new Option("Все", ""));
+        for (const value of [...new Set(values)].sort()) control.append(new Option(value, value));
+      }
+      const table = element("table", "gp-traffic-table gp-delivery-table");
+      const head = table.createTHead().insertRow();
+      for (const label of ["Поток / пара", "Вход / выход / ПО", "P95, мкс", "Джиттер, мкс", "Доставка, %"]) {
+        const th = element("th", "", label);
+        th.scope = "col";
+        head.append(th);
+      }
+      const rows = table.createTBody();
+      function refreshRows() {
+        rows.replaceChildren();
+        for (const {stream, pair, tap} of pairs) {
+          if ((flow.value && flow.value !== stream.stream) || (relation.value && relation.value !== pair)) continue;
+          const net = stream.tap_delivery;
+          const app = stream.application;
+          const row = rows.insertRow();
+          const title = element("th", "", stream.stream);
+          title.scope = "row";
+          title.append(element("small", "", `${pair} · ${tap}`));
+          const appNote = applicationStatus({...app, transitions: stream.transitions});
+          const networkNote = net.receiver_without_source ? `Выход без входной пары: ${net.receiver_without_source}` : "";
+          const note = [networkNote, appNote].filter(Boolean).join(" · ");
+          if (note) title.append(element("small", "", note));
+          row.append(title);
+          row.insertCell().textContent = net.quality_ok ?
+            [net.eligible, net.observed, app.confirmed ?? "—"].join(" / ") : "— / — / —";
+          for (const value of [net.delay?.p95_us, net.jitter_abs?.p95_us,
+                               net.delivery_ratio == null ? null : net.delivery_ratio * 100]) {
+            row.insertCell().textContent = formatTraffic(value);
+          }
+        }
+        if (!rows.rows.length) {
+          const cell = rows.insertRow().insertCell();
+          cell.colSpan = 5;
+          cell.textContent = "В отчёте нет строк с такими параметрами.";
+        }
+      }
+      flow.onchange = relation.onchange = refreshRows;
+      refreshRows();
+      const files = element("details", "gp-history-files");
+      files.append(element("summary", "", "Отчёт и исходные файлы"));
+      const kinds = {report: "Отчёт", pcapng: "Захват", "subscriber-log": "Журнал",
+        "subscriber-config": "Конфигурация подписчика", "publisher-config": "Конфигурация издателя",
+        topology: "Топология", ovs: "Снимок OVS"};
+      const entries = element("ul");
+      for (const file of data.artifacts) {
+        const row = element("li");
+        const link = element("a", "", `${kinds[file.kind]} · ${file.name}`);
+        link.href = `${url}/${file.slot}`;
+        link.title = `SHA-256 ${file.digest}`;
+        row.append(link);
+        entries.append(row);
+      }
+      files.append(entries);
+      const missing = [["topology", "топология"], ["ovs", "настройки OVS"]]
+        .filter(([kind]) => !data.artifacts.some(file => file.kind === kind)).map(([, caption]) => caption);
+      if (missing.length) files.append(element("p", "gp-muted", "Снимки отсутствуют в исходных данных: " + missing.join(", ")));
+      const windows = data.report.pairs.map(pair => pair.window).filter(window => window.window_available);
+      const bounds = windows.flatMap(window => [window.start_ns, window.end_ns]);
+      const displayDate = (value) => new Date(value / 1e6).toLocaleString("ru-RU");
+      const period = element("p", "gp-muted", bounds.length ?
+        `${displayDate(Math.min(...bounds))} — ${displayDate(Math.max(...bounds))}` : "Границы измерения недоступны.");
+      detail.replaceChildren(period, rowFilters, table, files);
+    }
+
+    let request = 0;
+    async function loadRun() {
+      const current = ++request;
+      detail.replaceChildren();
+      status.textContent = "Загрузка прогона…";
+      const url = `${base}/${encodeURIComponent(experiment.value)}/${encodeURIComponent(run.value)}`;
+      try {
+        const data = await call(url);
+        if (request === current && dialog.open) {
+          status.textContent = "";
+          render(data, url);
+        }
+      } catch (error) {
+        if (request === current && dialog.open) status.textContent = error.message;
+      }
+    }
+    try {
+      const {runs} = await call(base);
+      if (!dialog.open) return;
+      if (!runs.length) {
+        status.textContent = "Импортированные прогоны пока отсутствуют.";
+        return;
+      }
+      for (const id of new Set(runs.map(row => row.experiment))) experiment.append(new Option(id, id));
+      experiment.onchange = () => {
+        run.replaceChildren(...runs.filter(row => row.experiment === experiment.value)
+          .map(row => new Option(`${row.label} · ${row.run}`, row.run)));
+        loadRun();
+      };
+      run.onchange = loadRun;
+      filters.hidden = false;
+      experiment.onchange();
+    } catch (error) {
+      if (dialog.open) status.textContent = error.message;
+    }
   }
 
   function setupAddDevice(project, map) {
@@ -629,6 +1221,37 @@
     graphButton.type = "button";
     graphButton.onclick = () => openGraphs(project);
     document.body.append(graphButton);
+    trafficTableButton = element("button", "gp-add-device gp-table-entry", "+ Таблица метрик");
+    trafficTableButton.type = "button";
+    trafficTableButton.onclick = () => openTrafficTable();
+    document.body.append(trafficTableButton);
+    historyButton = element("button", "gp-add-device gp-history-entry", "История опытов");
+    historyButton.type = "button";
+    historyButton.onclick = () => openHistory(project);
+    document.body.append(historyButton);
+    cardList = element("details", "gp-add-device gp-card-list");
+    const viewActions = element("div", "gp-card-list-actions");
+    const feedback = element("p", "gp-view-feedback");
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    for (const [label, includeCards] of [["Вписать топологию", false], ["Вписать топологию и карточки", true]]) {
+      const fit = element("button", "", label);
+      fit.type = "button";
+      fit.onclick = () => {
+        try {
+          feedback.textContent = fitWorkspace(includeCards);
+        } catch (error) {
+          feedback.textContent = error.message;
+        }
+        feedback.hidden = !feedback.textContent;
+        if (feedback.hidden) cardList.open = false;
+      };
+      viewActions.append(fit);
+    }
+    cardList.append(element("summary", "", "Карточки"), viewActions, feedback,
+      element("div", "gp-card-list-items"));
+    cardList.ontoggle = renderCardList;
+    document.body.append(cardList);
   }
 
   function list(parent, title, rows) {
@@ -687,7 +1310,16 @@
     }) : [];
   }
 
-  function renderDraft(parent, model, config, change, catalogUrl) {
+  function matchingConfig(first, second) {
+    if (first === second) return true;
+    if (!first || !second || typeof first !== "object" || typeof second !== "object") return false;
+    if (Array.isArray(first) !== Array.isArray(second)) return false;
+    const keys = Object.keys(first);
+    return keys.length === Object.keys(second).length &&
+      keys.every(key => Object.hasOwn(second, key) && matchingConfig(first[key], second[key]));
+  }
+
+  function renderDraft(parent, model, config, change, catalogUrl, changeOvsPort) {
     parent.replaceChildren();
     if (model.kind === "link") {
       editField(parent, "Показывать скорость", config, "show_rate", change, "checkbox");
@@ -702,10 +1334,37 @@
     if (model.kind === "ovs") {
       const portEditor = element("div", "gp-form-fields");
       portEditor.dataset.editor = "ports";
+      if (model.port_inventory?.length) list(portEditor, "Карта портов",
+        ovsPortRows(model.port_inventory, model.initial.mirror?.output));
+      const newPort = section(portEditor, "Добавить порт");
+      const portName = field(newPort, "Имя TAP", "", () => {});
+      portName.placeholder = "tap-monitor";
+      portName.required = true;
+      portName.maxLength = 15;
+      portName.pattern = "tap-[a-z][a-z0-9_\\-]{0,10}";
+      const create = element("button", "gp-secondary", "Создать порт OVS");
+      create.type = "button";
+      create.onclick = () => {
+        if (portName.reportValidity()) changeOvsPort(portName.value, "add");
+      };
+      newPort.append(create);
       const mirrorEditor = element("div", "gp-form-fields");
       mirrorEditor.dataset.editor = "mirror";
+      const removablePorts = new Map(model.port_inventory?.filter(port => port.removable).map(port => [port.name, port]));
+      function removeButton(parent, port) {
+        const button = element("button", "gp-secondary", "Удалить порт");
+        button.type = "button";
+        button.disabled = port.peers.length > 0;
+        if (button.disabled) button.title = "Сначала отсоедините линию от порта.";
+        button.onclick = () => changeOvsPort(port.name, "remove");
+        parent.append(button);
+      }
+      for (const port of removablePorts.values()) {
+        if (!Object.hasOwn(config.ports, port.name)) removeButton(section(portEditor, port.name), port);
+      }
       for (const [name, port] of Object.entries(config.ports)) {
         const fields = section(portEditor, name);
+        if (removablePorts.has(name)) removeButton(fields, removablePorts.get(name));
         const vlan = element("div", "gp-form-fields");
         const modes = ["access", "trunk", "native-tagged", "native-untagged"];
         if (!modes.includes(port.mode)) modes.push(port.mode);
@@ -733,7 +1392,7 @@
       }
       const mirrorSettings = element("div", "gp-form-fields");
       field(mirrorEditor, "Зеркалирование", config.mirror !== null, enabled => {
-        config.mirror = enabled ? {output: "", sources: []} : null;
+        config.mirror = enabled ? {output: "", ingress: [], egress: []} : null;
         renderMirror();
         change();
       }, "checkbox");
@@ -741,21 +1400,34 @@
         mirrorSettings.replaceChildren();
         const mirror = config.mirror;
         if (!mirror) return;
+        if (Array.isArray(mirror.sources)) {
+          mirror.ingress = [...mirror.sources];
+          mirror.egress = [...mirror.sources];
+          delete mirror.sources;
+        }
         const ports = Object.keys(config.ports).sort();
         const sources = element("div", "gp-form-fields");
+        const modes = ["Выключено", "Вход в OVS", "Выход из OVS", "Оба направления"];
         function renderSources() {
-          sources.replaceChildren(element("span", "", "Источники · вход и выход"));
+          sources.replaceChildren(element("span", "", "Направление на порту"));
           for (const port of ports) {
-            const control = field(sources, port, mirror.sources.includes(port), checked => {
-              mirror.sources = checked ? [...mirror.sources, port] : mirror.sources.filter(name => name !== port);
+            const mode = Number(mirror.ingress.includes(port)) + 2 * Number(mirror.egress.includes(port));
+            const control = field(sources, port, modes[mode], selected => {
+              const next = modes.indexOf(selected);
+              for (const [direction, mask] of [["ingress", 1], ["egress", 2]]) {
+                mirror[direction] = mirror[direction].filter(name => name !== port);
+                if (next & mask) mirror[direction].push(port);
+                mirror[direction].sort();
+              }
               change();
-            }, "checkbox");
+            }, modes);
             control.disabled = port === mirror.output;
           }
         }
         field(mirrorSettings, "Порт назначения", mirror.output, output => {
           mirror.output = output;
-          mirror.sources = mirror.sources.filter(name => name !== output);
+          mirror.ingress = mirror.ingress.filter(name => name !== output);
+          mirror.egress = mirror.egress.filter(name => name !== output);
           renderSources();
           change();
         }, ["", ...ports]);
@@ -851,6 +1523,25 @@
       const datasetRows = element("div", "gp-form-fields");
       const addField = element("button", "gp-secondary", "+ Поле DataSet");
       const deleteFields = new Set();
+      const generator = section(dataset, "Сгенерировать поля");
+      const counts = {BOOLEAN: 0, INT32: 0, FLOAT32: 0};
+      for (const signal of stream.dataset) counts[signal.type]++;
+      for (const type of Object.keys(counts)) {
+        const input = field(generator, "Поля " + type, counts[type], value => { counts[type] = value; }, "number");
+        input.min = 0;
+        input.max = 64;
+        input.step = 1;
+      }
+      let seed = null;
+      let mtu = 1500;
+      field(generator, "Seed · для повторяемых начальных значений", seed, value => { seed = value; }, "number");
+      field(generator, "MTU линии, байт", mtu, value => { mtu = value; }, "number");
+      generator.append(element("p", "gp-muted",
+        "Пустой seed даёт нулевые начальные значения. MTU — предел размера полезной нагрузки Ethernet, обычно 1500 байт."));
+      const generate = element("button", "gp-secondary", "Заменить поля в черновике");
+      const generationStatus = element("p", "gp-result");
+      generationStatus.setAttribute("role", "status");
+      generator.append(generate, generationStatus);
       dataset.append(datasetRows, addField);
       function fieldButtons() {
         addField.disabled = stream.dataset.length >= 64;
@@ -888,8 +1579,13 @@
         row.append(initial, deleteField);
         renderInitial();
       }
-      for (const signal of stream.dataset) signalSection(signal);
-      fieldButtons();
+      function renderSignals() {
+        datasetRows.replaceChildren();
+        deleteFields.clear();
+        for (const signal of stream.dataset) signalSection(signal);
+        fieldButtons();
+      }
+      renderSignals();
       addField.onclick = () => {
         let index = 1;
         while (stream.dataset.some(item => item.name === "field_" + index)) index++;
@@ -904,10 +1600,32 @@
         outline.querySelector("summary").textContent = caption + " · " + stream.stream_id;
         change();
       });
-      for (const [label, key, type] of [
-          ["APPID", "appid", "number"], ["MAC получателя", "destination_mac"], ["GoCB reference", "gocb_ref"],
-          ["DataSet reference", "dataset_ref"], ["GoID", "go_id"], ["confRev", "conf_rev", "number"],
-      ]) editField(advanced, label, stream.goose, key, change, type);
+      for (const [label, key] of [
+        ["APPID", "appid"], ["MAC получателя", "destination_mac"], ["GoCB reference", "gocb_ref"],
+        ["DataSet reference", "dataset_ref"], ["GoID", "go_id"],
+      ]) editField(advanced, label, stream.goose, key, change, key === "appid" ? "number" : "text");
+      const revision = editField(advanced, "confRev", stream.goose, "conf_rev", change, "number");
+      generate.onclick = async () => {
+        const snapshot = JSON.stringify(stream);
+        generate.disabled = true;
+        generationStatus.textContent = "Генерация…";
+        try {
+          const result = await call(new URL("generate-dataset", catalogUrl),
+            {stream, counts, seed, mtu}, AbortSignal.timeout(10000));
+          if (!outline.isConnected) return;
+          if (snapshot !== JSON.stringify(stream)) throw new Error("Публикация изменилась. Повторите генерацию.");
+          stream.dataset = result.stream.dataset;
+          stream.goose.conf_rev = result.stream.goose.conf_rev;
+          revision.value = stream.goose.conf_rev;
+          renderSignals();
+          change();
+          generationStatus.textContent = `${stream.dataset.length} полей · кадр до ${result.frame_bytes_upper_bound} Б`;
+        } catch (error) {
+          generationStatus.textContent = error.message;
+        } finally {
+          generate.disabled = false;
+        }
+      };
       const vlan = stream.goose.vlan;
       editField(advanced, "Добавлять VLAN-тег", vlan, "enabled", change, "checkbox");
       editField(advanced, "VID", vlan, "vid", change, "number");
@@ -984,7 +1702,7 @@
         ...Object.entries(modes).map(([mode, count]) => [mode, count]));
       if (model.initial.mirror) rows.push(["Зеркало", model.initial.mirror.output]);
     } else {
-      const rate = index => model.rates ? rateFormat.format(model.rates[index] * 1000) : "—";
+      const rate = index => formatTraffic(model.speed_kbps?.[index]);
       rows.push(["Порты", model.ends.map(end => end.port).join(" ↔ ")],
         ["Скорость", `→${rate(0)} ←${rate(1)} кбит/с`],
         ["Захват", model.capturing ? "Идёт" : "Остановлен"]);
@@ -1016,6 +1734,20 @@
     }
   }
 
+  function ovsPortRows(inventory, mirrorOutput) {
+    const statusLabels = {started: "запущен", stopped: "остановлен", suspended: "приостановлен"};
+    return inventory.map(port => {
+      const summary = port.peers.map(peer => [peer.name, peer.interface, statusLabels[peer.status]].filter(Boolean).join(" · "));
+      if (port.name === mirrorOutput) summary.push("Выход зеркала");
+      else if (!summary.length && port.in_cloud) summary.push("Свободен");
+      if (!port.in_cloud) summary.push("Нет TAP-привязки в Cloud");
+      if (!port.in_bridge) summary.push("Нет в мосту OVS");
+      if (port.host_status === "missing") summary.push("Интерфейс отсутствует в Linux");
+      else if (port.host_status === "down") summary.push("Интерфейс выключен");
+      return [port.name, summary.join(" · ")];
+    });
+  }
+
   function renderDetails(panel, model) {
     panel.replaceChildren();
     if (model.kind === "device") {
@@ -1039,6 +1771,7 @@
       return;
     }
     if (model.kind === "ovs") {
+      if (model.port_inventory?.length) list(panel, "Карта портов", ovsPortRows(model.port_inventory, model.initial.mirror?.output));
       for (const port of model.ports) {
         const rows = [["Режим", port.mode]];
         if (port.tag !== null) rows.push(["Access VID", port.tag]);
@@ -1049,8 +1782,8 @@
       return;
     }
     list(panel, "Подключение", model.ends.map((end, index) => [index ? "Конец B" : "Конец A", end.name + " · " + end.port]));
-    const formatted = index => model.rates ? (model.rates[index] * 1000).toFixed(2) + " кбит/с" : "Нет данных за полное окно";
-    list(panel, "Скорость · окно 5 с", [["A → B", formatted(0)], ["B → A", formatted(1)]]);
+    const formatted = index => formatTraffic(model.speed_kbps?.[index]) + " кбит/с";
+    list(panel, "Скорость за последний интервал", [["A → B", formatted(0)], ["B → A", formatted(1)]]);
     if (model.initial.streams.length) {
       list(panel, "Настроенные потоки", model.initial.streams.map((name, index) => [String(index + 1), name]));
     }
@@ -1242,22 +1975,27 @@
     const actions = element("div", "gp-actions");
     const check = element("button", "gp-secondary", "Проверить");
     const save = element("button", "gp-primary", "Сохранить черновик");
-    const applyConfig = element("button", "gp-secondary", "Применить конфигурацию");
+    const applyConfig = element("button", "gp-secondary", "Просмотреть изменения");
     applyConfig.hidden = true;
     applyConfig.onclick = () => {
       if (state.dirty) {
         message.textContent = "Сначала сохраните черновик.";
         return;
       }
-      changeTopology({apply_config: state.revision});
+      previewConfig();
     };
     const message = element("p", "gp-result");
     message.setAttribute("role", "status");
-    const applyOvs = element("button", "gp-primary", "Применить к OVS");
+    const applyOvs = element("button", "gp-primary", "Просмотреть изменения OVS");
     const refreshOvs = element("button", "gp-secondary", "Перечитать OVS");
     applyOvs.hidden = refreshOvs.hidden = true;
     actions.append(check, save, applyConfig, applyOvs, refreshOvs);
-    draft.append(adapterGroup, form, code, format, actions, message);
+    const draftStatus = element("p", "gp-draft-status");
+    draftStatus.setAttribute("role", "status");
+    const reviewPanel = element("section", "gp-section gp-apply-review");
+    reviewPanel.setAttribute("aria-label", "Предварительный просмотр конфигурации");
+    reviewPanel.hidden = true;
+    draft.append(adapterGroup, form, code, format, actions, draftStatus, reviewPanel, message);
     const datasetEditor = element("div", "gp-body gp-editor");
     datasetEditor.hidden = true;
     const datasetFields = element("div", "gp-form-fields");
@@ -1279,7 +2017,7 @@
       url: panelUrl, configure, point: layout.point, editor: layout.editor,
       flow: layout.flow === "subscriptions" ? layout.flow : "publications",
     };
-    mountCard(state, header);
+    mountCard(state, header, layout.size);
     if (!layout.point) {
       saveCards();
       close.focus();
@@ -1353,6 +2091,62 @@
 
     let topologyBusy = false;
     let topologyGeneration = 0;
+    let reviewRequest = 0;
+    function hideReview() {
+      reviewRequest++;
+      reviewPanel.replaceChildren();
+      reviewPanel.hidden = true;
+      applyConfig.removeAttribute("aria-busy");
+    }
+    async function previewConfig() {
+      hideReview();
+      if (matchingConfig(state.savedConfig, state.model.initial)) {
+        message.textContent = "Сохранённая и действующая конфигурации совпадают.";
+        return;
+      }
+      const request = reviewRequest;
+      const revision = state.revision;
+      applyConfig.setAttribute("aria-busy", "true");
+      message.textContent = "Проверяем изменения…";
+      try {
+        const preview = await call(state.url + "/topology", {preview_config: revision}, AbortSignal.timeout(12000));
+        if (!cards.has(state) || request !== reviewRequest) return;
+        message.textContent = "";
+        reviewPanel.append(element("h3", "", "Затронутые устройства"));
+        const runtimeLabels = {restart: "Перезапуск процесса GOOSE", start: "Запуск процесса GOOSE",
+          stop: "Остановка процесса GOOSE", later: "При следующем запуске узла"};
+        const format = version => version ? `${version.fields} полей · confRev ${version.conf_rev}` : "—";
+        for (const device of preview.devices) {
+          const rows = [["Процесс", runtimeLabels[device.runtime]]];
+          for (const stream of device.streams) {
+            const kind = stream.direction === "publications" ? "Публикация" : "Подписка";
+            const action = !stream.before ? "добавление" : !stream.after ? "удаление" : "изменение";
+            const changed = stream.fields_changed?.length ? " · поля " + stream.fields_changed.join(", ") : "";
+            rows.push([`${kind} · ${stream.id}`, `${action} · ${format(stream.before)} → ${format(stream.after)}${changed}`]);
+          }
+          if (device.other_settings) rows.push(["Другие параметры", "Изменены"]);
+          list(reviewPanel, device.name, rows);
+        }
+        if (preview.devices.length) {
+          const confirm = element("button", "gp-primary", "Применить конфигурацию");
+          confirm.type = "button";
+          confirm.onclick = () => {
+            hideReview();
+            changeTopology({apply_config: revision, preview_token: preview.token});
+          };
+          reviewPanel.append(confirm);
+        } else {
+          reviewPanel.append(element("p", "", "Изменений для применения нет."));
+        }
+        reviewPanel.hidden = false;
+        reviewPanel.scrollIntoView({block: "nearest"});
+      } catch (error) {
+        if (request === reviewRequest) message.textContent = error.message;
+      } finally {
+        if (request === reviewRequest) applyConfig.removeAttribute("aria-busy");
+      }
+    }
+
     function showTopology(model) {
       if (model.kind !== "device") return;
       const stopped = model.status === "stopped";
@@ -1361,7 +2155,7 @@
           action === "stop" ? stopped : model.status !== "started");
       }
       saveAdapters.disabled = adapter.disabled = topologyBusy || !stopped;
-      applyConfig.disabled = topologyBusy || !stopped;
+      applyConfig.disabled = topologyBusy || (!stopped && model.status !== "started");
       datasetButton.disabled = model.status !== "started";
       adapterHint.hidden = stopped;
     }
@@ -1372,6 +2166,11 @@
       if (command.adapters !== undefined && !adapter.reportValidity()) return;
       status.textContent = "Выполняется…";
       topologyBusy = true;
+      if (configured) {
+        form.inert = true;
+        code.readOnly = true;
+        save.disabled = check.disabled = format.disabled = true;
+      }
       showTopology(state.model);
       try {
         const node = await call(state.url + "/topology", command, AbortSignal.timeout(65000));
@@ -1379,15 +2178,31 @@
         topologyGeneration++;
         state.model.status = node.status;
         state.model.adapters = node.properties.adapters;
-        if (node.status !== "started") state.model.telemetry = null;
+        if (node.status !== "started" || configured) state.model.telemetry = null;
+        if (configured) {
+          state.model.initial = node.config;
+          state.savedConfig = node.config;
+          code.value = JSON.stringify(node.config, null, 2);
+          showForm();
+          updateFlow(state.model);
+          refreshDraftStatus();
+        }
         adapter.value = state.model.adapters;
         renderSummary(summary, state.model);
-        status.textContent = command.action ? "Команда выполнена." :
-          configured ? "Конфигурация сохранена для следующего запуска." : "Адаптеры сохранены.";
+        status.textContent = command.action ? "Команда выполнена." : configured
+          ? (node.status === "started" ? "Конфигурация применена без остановки узла."
+            : "Конфигурация сохранена для следующего запуска.")
+            + (node.updated_subscribers ? ` Обновлено подписчиков: ${node.updated_subscribers}.` : "")
+          : "Адаптеры сохранены.";
       } catch (error) {
         status.textContent = error.message;
       } finally {
         topologyBusy = false;
+        if (configured) {
+          form.inert = false;
+          code.readOnly = false;
+          save.disabled = check.disabled = format.disabled = false;
+        }
         showTopology(state.model);
       }
     }
@@ -1453,37 +2268,123 @@
     details.ontoggle = () => {
       if (details.open && state.model) renderDetails(detailBody, state.model);
     };
-    code.oninput = () => { state.dirty = true; state.editVersion++; message.textContent = ""; };
+    function refreshDraftStatus() {
+      draftStatus.hidden = state.model?.kind !== "device";
+      if (draftStatus.hidden) return;
+      draftStatus.textContent = state.draftConflict ? "Конфликт версий · переоткройте настройки" :
+        state.dirty ? "Есть несохранённые изменения" :
+          matchingConfig(state.savedConfig, state.model.initial) ? "Применено" : "Черновик сохранён";
+    }
+    code.oninput = () => {
+      hideReview();
+      state.dirty = true;
+      state.editVersion++;
+      message.textContent = "";
+      refreshDraftStatus();
+    };
     const showForm = () => {
       const config = JSON.parse(code.value);
       refreshStreams = renderDraft(form, state.model, config, () => {
         code.value = JSON.stringify(config, null, 2);
         code.oninput();
-      }, endpoint + "/panel/" + project + "/streams");
+      }, endpoint + "/panel/" + project + "/streams", changeOvsPort);
       showSection();
       if (!draft.hidden) refreshStreams?.();
     };
     let ovsBusy = false;
-    async function ovsOperation(write) {
+    async function changeOvsPort(name, action) {
       if (ovsBusy) return;
-      if (!write && state.dirty && !window.confirm("Заменить несохранённые параметры текущей конфигурацией OVS?")) return;
+      if (state.dirty) {
+        message.textContent = "Примените изменения OVS или перечитайте мост перед изменением состава портов.";
+        return;
+      }
+      const removing = action === "remove";
+      if (removing && !window.confirm(`Удалить порт ${name} и его настройки VLAN и лимита?`)) return;
+      hideReview();
+      ovsBusy = true;
+      form.inert = true;
+      applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = true;
+      message.className = "gp-result";
+      message.textContent = removing ? "Удаление TAP из OVS…" : "Добавление TAP в OVS…";
+      try {
+        const route = removing ? "/ovs-port-remove" : "/ovs-port";
+        const result = await call(state.url + route, {name}, AbortSignal.timeout(65000));
+        if (!cards.has(state)) return;
+        state.ovsRevision = result.ovs_revision;
+        state.model.initial = result.initial;
+        state.model.port_inventory = result.port_inventory;
+        code.value = JSON.stringify(result.initial, null, 2);
+        showForm();
+        message.className = "gp-result gp-ok";
+        message.textContent = removing ? `Порт ${result.name} удалён.` :
+          `Порт ${result.name} добавлен. При создании линии выберите его у OVS на схеме.`;
+      } catch (error) {
+        message.className = "gp-result gp-error";
+        message.textContent = error.message;
+      } finally {
+        ovsBusy = false;
+        form.inert = false;
+        applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = false;
+      }
+    }
+    function showOvsReview(result, request) {
+      const text = value => Array.isArray(value) ? value.join(", ") || "—" : value ?? "—";
+      const labels = {mode: "Режим VLAN", tag: "VID", trunks: "Trunk VID", rate: "Входной лимит, кбит/с", burst: "Burst, кбит"};
+      reviewPanel.append(element("h3", "", "Изменения OVS"));
+      const before = result.initial;
+      const after = result.desired;
+      for (const [name, port] of Object.entries(after.ports)) {
+        const rows = Object.keys(labels).filter(key => !matchingConfig(before.ports[name][key], port[key]))
+          .map(key => [labels[key], `${text(before.ports[name][key])} → ${text(port[key])}`]);
+        if (rows.length) list(reviewPanel, name, rows);
+      }
+      if (!matchingConfig(before.mirror, after.mirror)) {
+        const rows = [["output", "Назначение"], ["ingress", "Вход в OVS"], ["egress", "Выход из OVS"]]
+          .filter(([key]) => text(before.mirror?.[key]) !== text(after.mirror?.[key]))
+          .map(([key, label]) => [label, `${text(before.mirror?.[key])} → ${text(after.mirror?.[key])}`]);
+        list(reviewPanel, "Зеркалирование", rows);
+      }
+      if (reviewPanel.children.length > 1) {
+        const confirm = element("button", "gp-primary", "Применить к OVS");
+        confirm.type = "button";
+        confirm.onclick = () => ovsOperation("apply", request);
+        reviewPanel.append(confirm);
+      } else {
+        reviewPanel.append(element("p", "", "Изменений для применения нет."));
+      }
+      reviewPanel.hidden = false;
+      reviewPanel.scrollIntoView({block: "nearest"});
+    }
+    async function ovsOperation(mode, prepared) {
+      if (ovsBusy) return;
+      if (mode === "read" && state.dirty && !window.confirm("Заменить несохранённые параметры текущей конфигурацией OVS?")) return;
+      hideReview();
       ovsBusy = true;
       applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = true;
       form.inert = true;
       code.readOnly = true;
       message.className = "gp-result";
-      message.textContent = write ? "Применение параметров…" : "Чтение параметров моста…";
+      message.textContent = {read: "Чтение параметров моста…", preview: "Проверка параметров…",
+        apply: "Применение параметров…"}[mode];
       try {
-        const result = write
-          ? await call(state.url + "/ovs", {config: JSON.parse(code.value), revision: state.ovsRevision}, AbortSignal.timeout(16000))
-          : await call(state.url, undefined, AbortSignal.timeout(16000));
+        const request = mode === "preview" ? {config: JSON.parse(code.value), revision: state.ovsRevision} : prepared;
+        const signal = AbortSignal.timeout(16000);
+        const result = mode === "read" ? await call(state.url, undefined, signal)
+          : await call(state.url + "/ovs", mode === "preview" ? {...request, preview: true} : request, signal);
         if (!cards.has(state)) return;
+        if (mode === "preview") {
+          showOvsReview(result, request);
+          message.textContent = "";
+          return;
+        }
         state.ovsRevision = result.ovs_revision;
+        if (result.port_inventory) state.model.port_inventory = result.port_inventory;
+        state.model.initial = result.initial;
         state.dirty = false;
         code.value = JSON.stringify(result.initial, null, 2);
         showForm();
         message.className = "gp-result gp-ok";
-        message.textContent = write ? "Параметры применены к OVS." : "Параметры OVS обновлены.";
+        message.textContent = mode === "apply" ? "Параметры применены к OVS." : "Параметры OVS обновлены.";
       } catch (error) {
         message.className = "gp-result gp-error";
         message.textContent = error.message;
@@ -1494,8 +2395,8 @@
         applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = false;
       }
     }
-    applyOvs.onclick = () => ovsOperation(true);
-    refreshOvs.onclick = () => ovsOperation(false);
+    applyOvs.onclick = () => ovsOperation("preview");
+    refreshOvs.onclick = () => ovsOperation("read");
     format.onclick = async () => {
       if (code.hidden) {
         form.hidden = true;
@@ -1526,15 +2427,23 @@
       }
     };
     const submit = async validateOnly => {
+      if (!validateOnly) hideReview();
       check.disabled = save.disabled = format.disabled = true;
       const editVersion = state.editVersion;
       try {
         const config = JSON.parse(code.value);
         const result = await call(state.url, {config, revision: state.revision, validate_only: validateOnly});
+        if (!validateOnly && result.errors?.length && result.revision !== state.revision) {
+          state.draftConflict = true;
+          refreshDraftStatus();
+        }
         if (result.errors?.length) throw new Error(result.errors.slice(0, 8).join("\n"));
         if (!validateOnly) {
           state.revision = result.revision;
           state.dirty = state.editVersion !== editVersion;
+          state.draftConflict = false;
+          state.savedConfig = config;
+          refreshDraftStatus();
         }
         if (state.editVersion !== editVersion) return;
         message.className = "gp-result gp-ok";
@@ -1571,6 +2480,8 @@
           code.value = JSON.stringify(data.kind === "ovs" ? data.initial : data.draft.config, null, 2);
           state.revision = data.draft.revision;
           state.model = data;
+          state.savedConfig = data.draft.config;
+          refreshDraftStatus();
           initWorkspace(data);
           if (data.kind === "ovs") {
             state.ovsRevision = data.ovs_revision;
@@ -1635,7 +2546,8 @@
     const target = event.target.closest?.("svg#map g.node[node_id]");
     const id = target?.getAttribute("node_id");
     const name = target?.textContent.trim();
-    if (project && id && (deviceStatuses[id] || name === "OVS" || name?.startsWith("goose-device-")
+    if (project && id && (deviceStatuses[id] || configuredNodes.some(item => item.id === id && item.kind === "ovs")
+        || name === "OVS" || name?.startsWith("goose-device-")
         || target.querySelector('image[href*="goose-plc.svg"]')))
       openPanel(project[1], "node", id);
   });

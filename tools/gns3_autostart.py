@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from lab_devices import DEVICE_CONF, enroll_native_devices, write_json
+from lab_devices import DEVICE_CONF, device_lock, enroll_native_devices, read_devices, write_json
 from live_link_probe import remote_run
 
 
@@ -92,6 +92,41 @@ def launch_runtime(container, config, source, binary):
         "flock", "-n", "-F", "/run/gns3-goose-runtime.lock", DEVICE_BINARY,
         "--config", config, "--control-dir", CONTROL_DIRECTORY,
     ])
+
+
+STOP_MANAGED_RUNTIME = r"""from pathlib import Path
+import os
+import select
+import signal
+import sys
+
+for path in Path('/proc').glob('[0-9]*/cmdline'):
+    try:
+        with open(path, 'rb') as stream:
+            args = stream.read().split(b'\x00')
+        if len(args) != 6 or args[0] != os.fsencode(sys.argv[1]) or args[1] != b'--config' or args[3:] != [
+            b'--control-dir', os.fsencode(sys.argv[2]), b''
+        ]:
+            continue
+        process = os.pidfd_open(int(path.parent.name))
+        try:
+            if path.read_bytes().split(b'\x00') != args:
+                continue
+            signal.pidfd_send_signal(process, signal.SIGTERM)
+            if not select.select([process], [], [], 2)[0]:
+                sys.exit('GOOSE runtime did not stop')
+        finally:
+            os.close(process)
+    except (FileNotFoundError, ProcessLookupError):
+        continue
+"""
+
+
+def stop_managed_runtime(container):
+    remote_run(["docker", "exec", "-i", container, "python3", "-", DEVICE_BINARY, CONTROL_DIRECTORY],
+               source=STOP_MANAGED_RUNTIME)
+    if has_runtime(container):
+        raise ValueError("В контейнере уже работает другой процесс GOOSE. Проверьте консоль узла.")
 
 
 def recover_network(base, identifier, container):
@@ -188,12 +223,16 @@ def main():
         try:
             available = active_nodes(base)
             template = args.config.parent.parent / "generated" / "base" / "uso-02.json"
-            records = enroll_native_devices(args.state, project, available, nodes, template)
-            dynamic = {
-                identifier: (config["device"]["device_id"], DEVICE_CONF, path)
-                for identifier, (path, config) in records.items()
-            }
-            reconcile(base, project, nodes | dynamic, available, args.binary, checks, missing, recoveries, running)
+            enroll_native_devices(args.state, project, available, nodes, template)
+            with device_lock(args.state, project):
+                records = read_devices(args.state, project)
+                dynamic = {
+                    identifier: (config["device"]["device_id"], DEVICE_CONF, path)
+                    for identifier, (path, config) in records.items()
+                    if config["publications"] or config["subscriptions"]
+                }
+                baseline = {identifier: spec for identifier, spec in nodes.items() if identifier not in records}
+                reconcile(base, project, baseline | dynamic, available, args.binary, checks, missing, recoveries, running)
             write_json(args.state / project / "runtime-status.json",
                        {"at": time.monotonic(), "nodes": {node: container for container, node in running.items()}})
             last_error = None

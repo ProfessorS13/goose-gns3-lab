@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install the lab on a dedicated Linux GNS3 2.2 VM."""
 import argparse
+from ctypes.util import find_library
 import hashlib
 import html
 import ipaddress
@@ -44,18 +45,51 @@ def api(base, path, data=None):
         raise ValueError(f"GNS3 {path}: HTTP {error.code}: {error.read(1200).decode(errors='replace')}") from error
 
 
-def network(bridge, taps):
-    run("ovs-vsctl", "--may-exist", "add-br", bridge)
-    run("ip", "link", "set", bridge, "up")
-    for tap in taps:
-        if not (Path("/sys/class/net") / tap).exists():
-            run("ip", "tuntap", "add", "dev", tap, "mode", "tap")
-        ports = run("ovs-vsctl", "list-ports", bridge, capture=True).splitlines()
+def managed_taps(project, bridge):
+    path = STATE / str(project) / "ovs-ports.json"
+    try:
+        registry = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if registry["bridge"] != bridge:
+        raise ValueError(f"{path}: TAP registry is for another bridge.")
+    return registry["ports"]
+
+
+def network(bridge, taps, owner="gns3"):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", bridge):
+        raise ValueError("Invalid Linux bridge name.")
+    if any(not re.fullmatch(r"tap-[a-z0-9][a-z0-9_-]{0,10}", tap) for tap in taps):
+        raise ValueError("Expected valid TAP names.")
+    uid = str(pwd.getpwnam(owner).pw_uid)
+    run("ovs-vsctl", "--timeout=5", "--may-exist", "add-br", bridge)
+    run("ip", "link", "set", "dev", bridge, "up")
+    ports = set(run("ovs-vsctl", "--timeout=5", "list-ports", bridge, capture=True).splitlines())
+    for tap in dict.fromkeys(taps):
+        iface = Path("/sys/class/net") / tap
+        if not iface.exists():
+            run("ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", uid)
+        elif not (iface / "tun_flags").is_file() or int((iface / "tun_flags").read_text(), 0) & 3 != 2:
+            raise ValueError(f"{tap} is not a TAP interface.")
         if tap not in ports:
-            if not Path(f"/sys/class/net/{tap}/tun_flags").is_file():
-                raise ValueError(f"{tap} is not a TAP interface")
-            run("ovs-vsctl", "--may-exist", "add-port", bridge, tap)
-        run("ip", "link", "set", tap, "up")
+            if (iface / "master").exists():
+                raise ValueError(f"{tap} belongs to another bridge.")
+            run("ovs-vsctl", "--timeout=5", "--may-exist", "add-port", bridge, tap)
+        run("ip", "link", "set", "dev", tap, "up")
+
+
+def install_network_service(project, bridge, taps, user):
+    service = "gns3-goose-network.service"
+    command = shlex.join(map(str, [sys.executable, INSTALL / "scripts/deploy_lab.py", "--network", bridge, *taps,
+                                   "--network-project", project, "--user", user]))
+    (UNITS / service).write_text(
+        "[Unit]\nDescription=Prepare isolated OVS and TAP for GOOSE\n"
+        "Requires=openvswitch-switch.service\nAfter=openvswitch-switch.service\nBefore=gns3.service\n"
+        f"\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={command}\n"
+        "\n[Install]\nWantedBy=gns3.service\n", encoding="utf-8")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", service)
+    run("systemctl", "restart", service)
 
 
 def create_topology(args, image):
@@ -66,7 +100,7 @@ def create_topology(args, image):
     taps = [f"tap-{suffix}{index}" for index in range(len(POSITIONS))]
     if any((Path("/sys/class/net") / item).exists() for item in (bridge, *taps)):
         raise ValueError("Bootstrap interfaces already exist. Choose another project name.")
-    network(bridge, taps)
+    network(bridge, taps, args.user)
     project = api(args.gns3, "projects", {"name": args.create})["project_id"]
     print(f"GNS3_PROJECT={project}", flush=True)
     prefix = f"projects/{project}/"
@@ -104,7 +138,8 @@ def bind_topology(args):
     members = run("ovs-vsctl", "list-ports", bridge, capture=True).splitlines()
     if not taps or not set(taps) <= set(members):
         raise ValueError(f"Configure the TAP ports of Cloud on Linux bridge {bridge} first.")
-    return project, bridge, switch["node_id"], []
+    dynamic = managed_taps(project, bridge)
+    return project, bridge, switch["node_id"], [tap for tap in taps if tap not in dynamic]
 
 
 def web_assets(web, panel_url):
@@ -152,16 +187,7 @@ def install_services(args, web, image, project, bridge, switch, taps):
     }}, indent=2) + "\n", encoding="utf-8")
     panel_unit = "gns3-lab-panel.service"
     runtime_unit = "gns3-goose-autostart.service"
-    if taps:
-        service = "gns3-goose-network.service"
-        command = shlex.join(map(str, [sys.executable, INSTALL / "scripts/deploy_lab.py", "--network", bridge, *taps]))
-        (UNITS / service).write_text(
-            "[Unit]\nDescription=Prepare isolated OVS and TAP for GOOSE\n"
-            "Requires=openvswitch-switch.service\nAfter=openvswitch-switch.service\nBefore=gns3.service\n"
-            f"\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={command}\n"
-            "\n[Install]\nWantedBy=gns3.service\n", encoding="utf-8")
-        run("systemctl", "daemon-reload")
-        run("systemctl", "enable", "--now", service)
+    install_network_service(project, bridge, taps, args.user)
     override(panel_unit, [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE,
                           "--autostart-config", config,
                           "--project", project, "--ovs-node", switch, "--bridge", bridge, "--gns3", args.gns3,
@@ -191,6 +217,7 @@ def main():
     target.add_argument("--create", metavar="NAME", help="create a new isolated three-device topology")
     target.add_argument("--project", type=UUID, help="bind an existing OVS topology")
     target.add_argument("--network", nargs="+", help=argparse.SUPPRESS)
+    parser.add_argument("--network-project", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--ovs-node", type=UUID)
     parser.add_argument("--bridge")
     parser.add_argument("--gns3", type=root_url, default="http://127.0.0.1:80")
@@ -209,7 +236,11 @@ def main():
         if os.geteuid() != 0:
             raise ValueError("Run with sudo on the GNS3 Linux VM.")
         if args.network:
-            network(args.network[0], args.network[1:])
+            bridge, *taps = args.network
+            if args.network_project:
+                taps.extend(tap for tap, entry in managed_taps(args.network_project, bridge).items()
+                            if not entry.get("deleting"))
+            network(bridge, taps, args.user)
             return
         if args.bridge and not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", args.bridge):
             raise ValueError("Invalid Linux bridge name.")
@@ -218,9 +249,11 @@ def main():
         if SOURCE == INSTALL:
             raise ValueError("Run from a fresh checkout separate from /opt/gns3-lab-panel.")
         run(sys.executable, SOURCE / "tools/verify_release.py")
-        for command in ("docker", "ip", "ovs-vsctl", "dumpcap", "systemctl", "runuser", "sudo"):
+        for command in ("docker", "ip", "ovs-vsctl", "dumpcap", "tshark", "systemctl", "runuser", "sudo"):
             if not shutil.which(command):
                 raise ValueError(f"Required command unavailable: {command}")
+        if not find_library("pcap"):
+            raise ValueError("Linux libpcap is required for continuous GOOSE metrics.")
         run("systemctl", "is-active", "gns3.service", "docker.service", "openvswitch-switch.service")
         run("runuser", "-u", args.user, "--", "docker", "version", "--format", "{{.Server.Version}}")
         run("runuser", "-u", args.user, "--", "sudo", "-n", "ovs-vsctl", "list-br")
