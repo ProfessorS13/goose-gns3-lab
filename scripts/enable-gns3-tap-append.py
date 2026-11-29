@@ -45,7 +45,7 @@ PRESERVE_NUMBERS = '''            numbers = [port.get("port_number") for port in
                     port["port_number"] = number
 '''
 
-LIVE_TAP_EDIT = '''        if ports != self._ports_mapping:
+LIVE_TAP_EDIT_V1 = '''        if ports != self._ports_mapping:
             # Keep the existing NIO bindings by comparing complete port records.
             current = self._ports_mapping
             additions = ports[len(current):]
@@ -69,6 +69,17 @@ LIVE_TAP_EDIT = '''        if ports != self._ports_mapping:
             if self._nios and not (append_only or remove_only):
                 raise NodeError("Cannot modify a cloud that is already connected.")
 '''
+
+LIVE_TAP_EDIT = LIVE_TAP_EDIT_V1.replace(
+    '            if self._nios and not (append_only or remove_only):',
+    '''            rename_only = len(ports) == len(current) and all(
+                before == after or (
+                    before["type"] == "tap" and before["interface"].startswith("tap-")
+                    and {**before, "name": after["name"]} == after
+                ) for before, after in zip(current, ports)
+            )
+            if self._nios and not (append_only or remove_only or rename_only):''',
+)
 
 CONTROLLER_NUMBERING = '''        elif self._node_type in ("cloud", "nat"):
             port_number = 0
@@ -118,7 +129,8 @@ def main():
     current_cloud = cloud.read_text(encoding="utf-8")
     current_controller = controller.read_text(encoding="utf-8")
     original_cloud = (current_cloud.replace(APPEND_ONLY, ORIGINAL)
-                      .replace(LIVE_TAP_EDIT, ORIGINAL).replace(PRESERVE_NUMBERS, NUMBERING))
+                      .replace(LIVE_TAP_EDIT, ORIGINAL).replace(LIVE_TAP_EDIT_V1, ORIGINAL)
+                      .replace(PRESERVE_NUMBERS, NUMBERING))
     original_controller = current_controller.replace(CONTROLLER_PRESERVE, CONTROLLER_NUMBERING)
     if (original_cloud.count(ORIGINAL) != 1 or original_cloud.count(NUMBERING) != 2
             or original_controller.count(CONTROLLER_NUMBERING) != 1):

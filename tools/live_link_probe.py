@@ -13,9 +13,9 @@ import re
 import sys
 
 
-def active_run(log_dir, proc_dir):
+def active_run(log_dirs, proc_dir):
     matches = []
-    for log in log_dir.glob("dev-*-*.log"):
+    for log in (log for directory in log_dirs for log in directory.glob("dev-*-*.log")):
         name = re.fullmatch(r"dev-([1-9][0-9]*)-[0-9]+", log.stem)
         if not name:
             continue
@@ -31,12 +31,19 @@ def active_run(log_dir, proc_dir):
         except FileNotFoundError:
             continue
     if len(matches) != 1:
-        raise ValueError(f"Active logs in {log_dir}: {len(matches)}. Check the device process, profile and log root.")
+        raise ValueError(f"Active device logs: {len(matches)}. Check the device process, profile and log root.")
     return matches[0]
 
 
 try:
-    print(active_run(Path(sys.argv[1]).resolve(), Path(sys.argv[2])))
+    root = Path(sys.argv[1]).resolve()
+    directories = [root]
+    if len(sys.argv) == 4:
+        device = sys.argv[3]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", device):
+            raise ValueError("Invalid GOOSE device name.")
+        directories = [entry / device for entry in root.iterdir() if entry.is_dir()]
+    print(active_run(directories, Path(sys.argv[2])))
 except (OSError, ValueError) as exc:
     sys.exit(str(exc))
 '''
@@ -64,7 +71,12 @@ def discover_container(rows, device, project):
     return matches[0]
 
 
-def sample(args):
+def tail_records(container, log):
+    text = remote_run(["docker", "exec", container, "tail", "-n", "512", "--", str(log)])
+    return text.splitlines()
+
+
+def sample(args, *, read_records=tail_records):
     counters = None
     if args.tap:
         interface = json.loads(remote_run(["ip", "-j", "-s", "link", "show", "dev", args.tap]))[0]
@@ -84,13 +96,13 @@ def sample(args):
         ).strip()
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", run):
         raise ValueError("Invalid run from device")
-    records = remote_run(["docker", "exec", container, "tail", "-n", "512", "--", str(log_dir / f"{run}.log")])
+    records = read_records(container, log_dir / f"{run}.log")
     return {
         "sample": counters,
         "now_ms": time.monotonic_ns() // 1_000_000,
         "container": container,
         "run": run,
-        "lines": records.splitlines(),
+        "lines": records,
     }
 
 

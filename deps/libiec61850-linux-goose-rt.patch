@@ -1,0 +1,345 @@
+--- a/hal/ethernet/linux/ethernet_linux.c
++++ b/hal/ethernet/linux/ethernet_linux.c
+@@ -46,6 +46,7 @@
+ {
+     int rawSocket;
+     bool isBind;
++    bool vlanAuxData;
+     struct sockaddr_ll socketAddress;
+ };
+ 
+@@ -330,11 +331,15 @@
+         /* enable linux kernel filtering for GOOSE */
+ 
+         struct sock_fprog fprog;
+-        struct sock_filter filter[] = {/* sudo tcpdump -i enx88d7f6377223 '(ether proto 0x88b8)' -dd */
+-                                       {0x28, 0, 0, 0x0000000c},
+-                                       {0x15, 0, 1, 0x000088b8},
+-                                       {0x6, 0, 0, 0x00040000},
+-                                       {0x6, 0, 0, 0x00000000}};
++        struct sock_filter filter[] = {
++            BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 12),
++            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x88b8, 3, 0),
++            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, ETH_P_8021Q, 0, 3),
++            BPF_STMT(BPF_LD | BPF_H | BPF_ABS, 16),
++            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x88b8, 0, 1),
++            BPF_STMT(BPF_RET | BPF_K, 0x40000),
++            BPF_STMT(BPF_RET | BPF_K, 0)
++        };
+ 
+         fprog.len = sizeof(filter) / sizeof(*filter);
+         fprog.filter = filter;
+@@ -349,19 +354,88 @@
+     }
+ }
+ 
+-/* non-blocking receive */
++bool
++Ethernet_bindReceive(EthernetSocket self)
++{
++    if (!self->isBind)
++        self->isBind = (bind(self->rawSocket, (struct sockaddr*)&self->socketAddress,
++                            sizeof(self->socketAddress)) == 0);
++
++    return self->isBind;
++}
++
++int
++Ethernet_getSocketFd(EthernetSocket self)
++{
++    return self ? self->rawSocket : -1;
++}
++
++bool
++Ethernet_enableVlanAuxData(EthernetSocket self)
++{
++    int enabled = 1;
++    self->vlanAuxData = setsockopt(self->rawSocket, SOL_PACKET, PACKET_AUXDATA,
++                                  &enabled, sizeof(enabled)) == 0;
++    return self->vlanAuxData;
++}
++
+ int
+ Ethernet_receivePacket(EthernetSocket self, uint8_t* buffer, int bufferSize)
+ {
+-    if (self->isBind == false)
+-    {
+-        if (bind(self->rawSocket, (struct sockaddr*)&self->socketAddress, sizeof(self->socketAddress)) == 0)
+-            self->isBind = true;
+-        else
++    if (!self->isBind && !Ethernet_bindReceive(self))
++        return 0;
++
++    if (!self->vlanAuxData)
++        return recvfrom(self->rawSocket, buffer, bufferSize, MSG_DONTWAIT, 0, 0);
++
++    struct iovec vector = {.iov_base = buffer, .iov_len = bufferSize};
++    union
++    {
++        struct cmsghdr alignment;
++        char bytes[CMSG_SPACE(sizeof(struct tpacket_auxdata))];
++    } control;
++    struct msghdr msg = {.msg_iov = &vector, .msg_iovlen = 1,
++                         .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
++    ssize_t size = recvmsg(self->rawSocket, &msg, MSG_DONTWAIT);
++    if (size <= 0)
++        return size;
++
++    if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))
++        return 0;
++
++    for (struct cmsghdr* item = CMSG_FIRSTHDR(&msg); item; item = CMSG_NXTHDR(&msg, item))
++    {
++        if (item->cmsg_level != SOL_PACKET || item->cmsg_type != PACKET_AUXDATA ||
++            item->cmsg_len < CMSG_LEN(sizeof(struct tpacket_auxdata)))
++            continue;
++
++        struct tpacket_auxdata data;
++        memcpy(&data, CMSG_DATA(item), sizeof(data));
++        if (!(data.tp_status & TP_STATUS_VLAN_VALID))
++            break;
++
++        /* Linux delivered the tag out of band. TCI can be zero. */
++        if (size < ETH_HLEN || size > bufferSize - 4)
+             return 0;
+-    }
+-
+-    return recvfrom(self->rawSocket, buffer, bufferSize, MSG_DONTWAIT, 0, 0);
++
++        uint16_t tpid = data.tp_status & TP_STATUS_VLAN_TPID_VALID ? data.tp_vlan_tpid : ETH_P_8021Q;
++        memmove(buffer + 16, buffer + 12, size - 12);
++        buffer[12] = tpid >> 8;
++        buffer[13] = tpid & 0xff;
++        buffer[14] = data.tp_vlan_tci >> 8;
++        buffer[15] = data.tp_vlan_tci & 0xff;
++        size += 4;
++        break;
++    }
++
++    return size;
++}
++
++int
++Ethernet_sendPacketNonBlocking(EthernetSocket self, uint8_t* buffer, int packetSize)
++{
++    return sendto(self->rawSocket, buffer, packetSize, MSG_DONTWAIT,
++                  (struct sockaddr*)&self->socketAddress, sizeof(self->socketAddress)) == packetSize ? 0 : -1;
+ }
+ 
+ void
+--- a/hal/inc/hal_ethernet.h
++++ b/hal/inc/hal_ethernet.h
+@@ -124,6 +124,21 @@
+ PAL_API void
+ Ethernet_sendPacket(EthernetSocket ethSocket, uint8_t* buffer, int packetSize);
+ 
++#ifdef __linux__
++/* Bind a receiver during setup and submit frames without waiting for TX space. */
++PAL_API bool
++Ethernet_bindReceive(EthernetSocket ethSocket);
++
++PAL_API bool
++Ethernet_enableVlanAuxData(EthernetSocket ethSocket);
++
++PAL_API int
++Ethernet_getSocketFd(EthernetSocket ethSocket);
++
++PAL_API int
++Ethernet_sendPacketNonBlocking(EthernetSocket ethSocket, uint8_t* buffer, int packetSize);
++#endif
++
+ /*
+  * \brief set the receive mode of the Ethernet socket
+  *
+--- a/src/goose/goose_publisher.c
++++ b/src/goose/goose_publisher.c
+@@ -210,6 +210,13 @@
+ }
+ 
+ void
++GoosePublisher_getSequence(GoosePublisher self, uint32_t* stNum, uint32_t* sqNum)
++{
++    *stNum = self->stNum;
++    *sqNum = self->sqNum;
++}
++
++void
+ GoosePublisher_setSqNum(GoosePublisher self, uint32_t sqNum)
+ {
+   self->sqNum = sqNum;
+@@ -512,7 +519,13 @@
+         self->buffer[lengthIndex] = gooseLength / 256;
+         self->buffer[lengthIndex + 1] = gooseLength & 0xff;
+ 
++#ifdef __linux__
++        if (Ethernet_sendPacketNonBlocking(self->ethernetSocket, self->buffer,
++                                           self->payloadStart + self->payloadLength) < 0)
++            return -1;
++#else
+         Ethernet_sendPacket(self->ethernetSocket, self->buffer, self->payloadStart + self->payloadLength);
++#endif
+ 
+         if (DEBUG_GOOSE_PUBLISHER)
+             printf("GOOSE_PUBLISHER: send GOOSE message\n");
+--- a/src/goose/goose_publisher.h
++++ b/src/goose/goose_publisher.h
+@@ -191,6 +191,10 @@
+ LIB61850_API void
+ GoosePublisher_setSqNum(GoosePublisher self, uint32_t sqNum);
+ 
++/** Counters that would be encoded by the next publication. */
++LIB61850_API void
++GoosePublisher_getSequence(GoosePublisher self, uint32_t* stNum, uint32_t* sqNum);
++
+ /**
+  * \brief Sets the needs commission flag in sent GOOSE messages
+  *
+--- a/src/goose/goose_receiver.c
++++ b/src/goose/goose_receiver.c
+@@ -38,6 +38,9 @@
+ #include "goose_receiver_internal.h"
+ 
+ #include "r_session_internal.h"
++#ifdef __linux__
++#include <time.h>
++#endif
+ 
+ #ifndef DEBUG_GOOSE_SUBSCRIBER
+ #define DEBUG_GOOSE_SUBSCRIBER 0
+@@ -820,7 +823,8 @@
+ }
+ 
+ static int
+-parseGoosePayload(GooseReceiver self, uint8_t* buffer, int apduLength)
++parseGoosePayload(GooseReceiver self, uint8_t* buffer, int apduLength,
++                  bool vlanSet, uint16_t vlanId, uint8_t priority)
+ {
+     int bufPos = 0;
+     uint32_t timeAllowedToLive = 0;
+@@ -1035,6 +1039,9 @@
+ 
+         if (matchingSubscriber != NULL)
+         {
++            matchingSubscriber->vlanSet = vlanSet;
++            matchingSubscriber->vlanId = vlanId;
++            matchingSubscriber->vlanPrio = priority;
+             matchingSubscriber->timeAllowedToLive = timeAllowedToLive;
+             matchingSubscriber->ndsCom = ndsCom;
+             matchingSubscriber->simulation = simulation;
+@@ -1135,8 +1142,8 @@
+     /* check for VLAN tag */
+     if ((buffer[bufPos] == 0x81) && (buffer[bufPos + 1] == 0x00))
+     {
+-        priority = buffer[bufPos + 2] & 0xF8 >> 5;
+-        vlanId = ((buffer[bufPos + 2] & 0x07) << 8) + buffer[bufPos + 3];
++        priority = (buffer[bufPos + 2] >> 5) & 0x07;
++        vlanId = ((buffer[bufPos + 2] & 0x0f) << 8) | buffer[bufPos + 3];
+         vlanSet = true;
+         bufPos += 4; /* skip VLAN tag */
+         headerLength += 4;
+@@ -1209,9 +1216,6 @@
+             memcpy(subscriber->srcMac, srcMac, 6);
+             memcpy(subscriber->dstMac, dstMac, 6);
+             subscriberFound = true;
+-            subscriber->vlanSet = vlanSet;
+-            subscriber->vlanId = vlanId;
+-            subscriber->vlanPrio = priority;
+             break;
+         }
+ 
+@@ -1226,7 +1230,7 @@
+     }
+ 
+     if (subscriberFound)
+-        parseGoosePayload(self, buffer + bufPos, apduLength);
++        parseGoosePayload(self, buffer + bufPos, apduLength, vlanSet, vlanId, priority);
+     else
+     {
+         if (DEBUG_GOOSE_SUBSCRIBER)
+@@ -1463,7 +1467,14 @@
+                 element = LinkedList_getNext(element);
+             }
+ 
+-            self->running = true;
++#ifdef __linux__
++            if (!Ethernet_enableVlanAuxData(self->ethSocket) || !Ethernet_bindReceive(self->ethSocket))
++            {
++                Ethernet_destroySocket(self->ethSocket);
++                self->ethSocket = NULL;
++            }
++#endif
++            self->running = (self->ethSocket != NULL);
+         }
+         else {
+             self->running = false;
+@@ -1495,14 +1506,14 @@
+     (void)appId;
+     GooseReceiver self = (GooseReceiver) parameter;
+ 
+-    parseGoosePayload(self, payloadData, payloadSize);
++    parseGoosePayload(self, payloadData, payloadSize, false, 0, 0);
+ }
+ #endif /* (CONFIG_IEC61850_R_GOOSE == 1) */
+ 
+-/* call after reception of ethernet frame */
+-bool
+-GooseReceiver_tick(GooseReceiver self)
+-{
++static bool
++tick(GooseReceiver self, uint64_t* socketReadNs)
++{
++    (void)socketReadNs;
+ #if (CONFIG_IEC61850_R_GOOSE == 1)
+     if (self->session)
+     {
+@@ -1520,6 +1531,14 @@
+ 
+         if (packetSize > 0)
+         {
++#ifdef __linux__
++            if (socketReadNs)
++            {
++                struct timespec now;
++                *socketReadNs = clock_gettime(CLOCK_MONOTONIC, &now) == 0
++                    ? (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec : 0;
++            }
++#endif
+             parseGooseMessage(self, self->buffer, packetSize);
+             return true;
+         }
+@@ -1534,6 +1553,20 @@
+     return false;
+ }
+ 
++bool
++GooseReceiver_tick(GooseReceiver self)
++{
++    return tick(self, NULL);
++}
++
++#ifdef __linux__
++bool
++GooseReceiver_tickWithTimestamp(GooseReceiver self, uint64_t* socketReadNs)
++{
++    return tick(self, socketReadNs);
++}
++#endif
++
+ void
+ GooseReceiver_handleMessage(GooseReceiver self, uint8_t* buffer, int size)
+ {
+--- a/src/goose/goose_receiver.h
++++ b/src/goose/goose_receiver.h
+@@ -177,6 +177,12 @@
+ LIB61850_API bool
+ GooseReceiver_tick(GooseReceiver self);
+ 
++#ifdef __linux__
++/** Record CLOCK_MONOTONIC after reading an L2 frame and before decoding. */
++LIB61850_API bool
++GooseReceiver_tickWithTimestamp(GooseReceiver self, uint64_t* socketReadNs);
++#endif
++
+ /**
+  * \brief Parse a GOOSE message
+  *

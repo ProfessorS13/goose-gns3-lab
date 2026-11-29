@@ -2,7 +2,8 @@ FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates pkg-config libjson-c-dev iproute2 iputils-ping tcpdump python3 python3-venv && rm -rf /var/lib/apt/lists/*
 COPY deps/libiec61850.commit /opt/libiec61850.commit
-RUN git init /opt/libiec61850 && cd /opt/libiec61850 && git remote add origin https://github.com/mz-automation/libiec61850.git && git fetch --depth 1 origin "$(cat /opt/libiec61850.commit)" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$(cat /opt/libiec61850.commit)" && make -j2
+COPY deps/libiec61850-linux-goose-rt.patch /opt/libiec61850-linux-goose-rt.patch
+RUN git init /opt/libiec61850 && cd /opt/libiec61850 && git remote add origin https://github.com/mz-automation/libiec61850.git && git fetch --depth 1 origin "$(cat /opt/libiec61850.commit)" && git checkout --detach FETCH_HEAD && test "$(git rev-parse HEAD)" = "$(cat /opt/libiec61850.commit)" && git apply /opt/libiec61850-linux-goose-rt.patch && make -j2
 COPY requirements.txt /opt/requirements.txt
 RUN python3 -m venv /opt/venv && /opt/venv/bin/python -m pip install --no-cache-dir -r /opt/requirements.txt
 ENV PATH="/opt/venv/bin:${PATH}"

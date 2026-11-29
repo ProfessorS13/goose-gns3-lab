@@ -2,6 +2,7 @@
 
 import argparse
 from copy import deepcopy
+from functools import lru_cache
 import json
 from pathlib import Path
 from random import Random
@@ -14,6 +15,13 @@ from config_core import ROOT, encoded, load_json, validate
 TYPES = ("BOOLEAN", "INT32", "FLOAT32")
 VALUE_BYTES = {"BOOLEAN": 1, "INT32": 5, "FLOAT32": 5}
 PUBLISHER_BUFFER_BYTES = 1518
+MAX_PUBLICATIONS = 64
+
+
+@lru_cache(maxsize=1)
+def publication_validator():
+    schema = load_json(ROOT / "schemas/device.schema.json")["properties"]["publications"]["items"]
+    return Draft202012Validator(schema)
 
 
 def tlv_size(content_bytes):
@@ -36,8 +44,7 @@ def max_frame_bytes(stream):
 
 
 def generate(stream, counts, *, seed=None, mtu=1500):
-    schema = load_json(ROOT / "schemas/device.schema.json")["properties"]["publications"]["items"]
-    error = next(Draft202012Validator(schema).iter_errors(stream), None)
+    error = next(publication_validator().iter_errors(stream), None)
     if error is not None:
         raise ValueError("Исправьте конфигурацию публикации: " + error.message)
     if not isinstance(counts, dict) or not counts.keys() <= set(TYPES) or any(
@@ -73,16 +80,67 @@ def generate(stream, counts, *, seed=None, mtu=1500):
     return {"stream": draft, "frame_bytes_upper_bound": size, "frame_limit_bytes": limit}
 
 
+def generate_batch(device, template, existing, draft, groups, *, mtu=1500):
+    if not isinstance(draft, list) or len(draft) > MAX_PUBLICATIONS or any(
+            not publication_validator().is_valid(stream) or stream["publisher"] != device for stream in draft):
+        raise ValueError("Исправьте поля существующих публикаций в черновике.")
+    if not isinstance(groups, list) or not 1 <= len(groups) <= MAX_PUBLICATIONS:
+        raise ValueError("Добавьте хотя бы одну группу DataSet.")
+    for group in groups:
+        if (not isinstance(group, dict) or set(group) != {"copies", "counts", "period_ms"}
+                or type(group["copies"]) is not int or not 1 <= group["copies"] <= MAX_PUBLICATIONS
+                or type(group["period_ms"]) is not int or not 1 <= group["period_ms"] <= 2**31 - 1):
+            raise ValueError("Укажите число копий от 1 до 64 и положительный период в мс.")
+    if len(draft) + sum(group["copies"] for group in groups) > MAX_PUBLICATIONS:
+        raise ValueError("В устройстве может быть не более 64 публикаций.")
+    occupied = [*existing, *draft]
+    identifiers = {stream["stream_id"] for stream in occupied}
+    appids = {stream["goose"]["appid"] for stream in occupied}
+    references = {stream["goose"][key] for stream in occupied for key in ("gocb_ref", "dataset_ref", "go_id")}
+    result = []
+    index, appid = 1, 1100
+    for group in groups:
+        for _ in range(group["copies"]):
+            while True:
+                stream_id = f"{device}.stream-{index}"
+                gocb_ref = f"{device}/LLN0$GO$gcb{index}"
+                dataset_ref = f"{device}/LLN0$DataSet{index}"
+                index += 1
+                if stream_id not in identifiers and not {stream_id, gocb_ref, dataset_ref} & references:
+                    break
+            while appid in appids:
+                appid += 1
+            if appid > 65535:
+                raise ValueError("Нет свободных APPID.")
+            stream = deepcopy(template)
+            stream.update(stream_id=stream_id, publisher=device)
+            goose = stream["goose"]
+            goose.update(appid=appid, go_id=stream_id, gocb_ref=gocb_ref, dataset_ref=dataset_ref)
+            timing = goose["timing"]
+            period = group["period_ms"]
+            timing["steady_interval_ms"] = period
+            timing["tal_ms"] = max(timing["tal_ms"], period + 1)
+            generated = generate(stream, group["counts"], mtu=mtu)
+            generated["stream"]["goose"]["conf_rev"] = 1
+            result.append(generated)
+            appid += 1
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("stream")
     parser.add_argument("--output", type=Path, required=True)
     for kind in TYPES:
-        parser.add_argument("--" + kind.lower(), type=int, default=0)
+        parser.add_argument("--" + kind.lower(), type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--mtu", type=int, default=1500)
     args = parser.parse_args()
+
+    counts = {kind: getattr(args, kind.lower()) for kind in TYPES
+              if getattr(args, kind.lower()) is not None}
+
     try:
         project = load_json(args.source)
         errors = validate(project)
@@ -92,7 +150,6 @@ def main():
             raise ValueError("Укажите конфигурацию проекта с общим списком потоков.")
         for index, stream in enumerate(project["streams"]):
             if stream["stream_id"] == args.stream:
-                counts = {kind: getattr(args, kind.lower()) for kind in TYPES}
                 result = generate(stream, counts, seed=args.seed, mtu=args.mtu)
                 project["streams"][index] = result["stream"]
                 break

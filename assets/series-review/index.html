@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GOOSE Lab · Анализ испытаний</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/plotly.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="mast"><div><p>GOOSE Lab</p><h1>Анализ испытаний</h1></div><span>Автономный режим</span></header>
+  <main>
+    <section class="bar" aria-labelledby="runs-title">
+      <div class="section-title"><h2 id="runs-title">Прогоны</h2><output id="count">0 архивов</output></div>
+      <div class="actions">
+        <label class="button primary">Открыть ZIP<input id="files" type="file" accept=".zip" multiple></label>
+        <label class="button">Открыть папку<input id="folder" type="file" webkitdirectory multiple></label>
+        <button id="demo" type="button" hidden>Загрузить демонстрацию</button>
+        <button id="clear" type="button" hidden>Очистить</button>
+      </div>
+      <details id="inventory" hidden><summary>Список архивов</summary><ul id="runs"></ul></details>
+      <p id="status" role="status" aria-live="polite">Откройте архивы отдельных прогонов или папку с ними.</p>
+    </section>
+    <section id="workspace" hidden aria-labelledby="series-title">
+      <div class="section-title"><h2 id="series-title">Зависимости</h2></div>
+      <form id="selection">
+        <label>Поток и получатель<select id="pair" required></select></label>
+        <label>Интервал<select id="mode"><option value="scenario">Окно сценария</option><option value="capture">Весь захват</option><option value="manual">Задать t1 и t2</option></select></label>
+        <div id="limits" class="limits" hidden>
+          <label>t1, мс<input id="t1" inputmode="decimal" value="0"></label>
+          <label>t2, мс<input id="t2" inputmode="decimal"></label>
+        </div>
+        <button class="primary" id="calculate" type="submit">Рассчитать</button>
+      </form>
+      <p id="result-note" role="status" aria-live="polite"></p>
+      <div id="plots" hidden>
+        <div class="section-title actions"><h3>Загрузка порта и доставка</h3><button id="csv" type="button">Скачать CSV</button></div>
+        <div id="chart" aria-label="Загрузка и доля доставки по частоте GOOSE"></div>
+      </div>
+      <div id="results" hidden>
+        <div class="section-title"><h3>Данные прогонов</h3></div>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Прогон</th><th>Период, мс</th><th>TX, кадр/с</th><th>До / после очереди, кбит/с</th><th>Кадры ≤ 100 мс</th><th>Состояния ≤ 3 мс</th><th>Задержка p99, мкс</th><th>Джиттер p95, мкс</th><th>Точность сценария</th><th>Артефакты</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

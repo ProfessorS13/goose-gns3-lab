@@ -206,6 +206,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--image")
     parser.add_argument("--state", type=Path, default=Path("/var/lib/gns3-lab-panel"))
     parser.add_argument("--gns3", default="http://127.0.0.1:80")
     args = parser.parse_args()
@@ -223,7 +224,7 @@ def main():
         try:
             available = active_nodes(base)
             template = args.config.parent.parent / "generated" / "base" / "uso-02.json"
-            enroll_native_devices(args.state, project, available, nodes, template)
+            enroll_native_devices(args.state, project, available, nodes, template, args.image)
             with device_lock(args.state, project):
                 records = read_devices(args.state, project)
                 dynamic = {

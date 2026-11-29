@@ -10,6 +10,7 @@ import time
 
 from analyze_goose_capture import measure_stream, observation_window, read_observations
 from goose_receive import EVENTS, MS, join_events, receive_event
+from goose_timing import timing_event
 from lab_delivery import stream_signature
 
 
@@ -78,26 +79,33 @@ def alignment(first, last, tap, start, end):
     return low, high
 
 
-def parse_log(path, config):
+def parse_log(path, config, *, include_timing=False):
     data = path.read_bytes()
     events = []
     identity = None
-    for line in data.decode("utf-8").splitlines():
+    timing = []
+    for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
         if not line.startswith("event="):
             continue
-        head, delimiter, _ = line.partition(" detail=")
+        head, delimiter, detail = line.partition(" detail=")
         fields = dict(item.split("=", 1) for item in head.split())
         key = fields["experiment"], fields["device"], fields["run"]
         if (not delimiter or key[:2] != (config["experiment"]["experiment_id"], config["device"]["device_id"])
                 or (identity is not None and key != identity)):
             raise ValueError(f"{path.name}: ожидается файл одного запуска указанного подписчика.")
         identity = key
+        if include_timing and (record := timing_event(fields, detail, number, path.name)):
+            record["text"] = line
+            timing.append(record)
         if fields["event"] not in EVENTS:
             continue
         events.append(receive_event(fields))
     if identity is None or not data.endswith(b"\n"):
         raise ValueError(f"{path.name}: пустой или незавершённый файл журнала.")
-    return {"name": path.name, "sha256": sha256(data).hexdigest(), "run": identity[2]}, events
+    provenance = {"name": path.name, "sha256": sha256(data).hexdigest(), "run": identity[2]}
+    if include_timing:
+        provenance["timing_events"] = timing
+    return provenance, events
 
 
 

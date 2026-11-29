@@ -71,12 +71,13 @@ def reserve_device(state, project, identifier, name, template, records):
     return path, config
 
 
-def enroll_native_devices(state, project, nodes, baseline, template):
+def enroll_native_devices(state, project, nodes, baseline, template, image=None):
     records = read_devices(state, project)
+    images = SUPPORTED_IMAGES | ({image} if image else set())
     candidates = [node for node in nodes
                   if node["node_type"] == "docker"
                   and node["node_id"] not in baseline and node["node_id"] not in records
-                  and node["properties"].get("image") in SUPPORTED_IMAGES
+                  and node["properties"].get("image") in images
                   and DEVICE_NAME.fullmatch(node["name"])]
     if not candidates:
         return records

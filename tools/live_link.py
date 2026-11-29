@@ -69,6 +69,11 @@ def read_snapshot(args, experiment):
     return (sampled_ns / 1e9, ifindex, rx, tx), report
 
 
+def frame_tal_ms(detail):
+    match = re.match(r"tal_ms=([0-9]+)(?:\s|$)", detail)
+    return int(match[1]) if match else None
+
+
 def subscription_rows(lines, device, experiment, run, streams, now_ms):
     statuses = {}
     stopped = False
@@ -87,11 +92,11 @@ def subscription_rows(lines, device, experiment, run, streams, now_ms):
         if elapsed < 0:
             continue
         if event == "RX_FRAME_ACCEPTED":
-            tal = re.fullmatch(r"tal_ms=([0-9]+)", detail)
-            if tal:
+            tal = frame_tal_ms(detail)
+            if tal is not None:
                 statuses[stream] = (
                     f"кадр принят {elapsed / 1000:.1f} с назад"
-                    if elapsed < int(tal[1]) else "TAL истёк"
+                    if elapsed < tal else "TAL истёк"
                 )
         elif event == "STATE_ACCEPTED":
             statuses[stream] = f"состояние принято {elapsed / 1000:.1f} с назад"

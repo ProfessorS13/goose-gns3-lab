@@ -3,13 +3,14 @@
 #include "subscribe_freshness.h"
 int main(void) {
     uint32_t intervals[]={20,40,80,160};PublishSchedule a,b;
-    publish_schedule_reset(&a,100);publish_schedule_reset(&b,100);
-    assert(a.next_due_ms==100);publish_schedule_after_send(&a,101,intervals,4,1000);assert(a.next_due_ms==121);
-    publish_schedule_after_send(&a,121,intervals,4,1000);assert(a.next_due_ms==161);
-    publish_schedule_after_send(&a,161,intervals,4,1000);assert(a.next_due_ms==241);
-    publish_schedule_after_send(&a,241,intervals,4,1000);assert(a.next_due_ms==401);
-    publish_schedule_after_send(&a,401,intervals,4,1000);assert(a.next_due_ms==1401);
-    assert(b.next_due_ms==100&&b.interval_index==0);
+    publish_schedule_reset(&a,100000000);publish_schedule_reset(&b,100000000);
+    assert(a.next_due_ns==100000000);
+    publish_schedule_after_send(&a,101000123,intervals,4,1000);assert(a.next_due_ns==121000123);
+    publish_schedule_after_send(&a,121000123,intervals,4,1000);assert(a.next_due_ns==161000123);
+    publish_schedule_after_send(&a,161000123,intervals,4,1000);assert(a.next_due_ns==241000123);
+    publish_schedule_after_send(&a,241000123,intervals,4,1000);assert(a.next_due_ns==401000123);
+    publish_schedule_after_send(&a,401000123,intervals,4,1000);assert(a.next_due_ns==1401000123);
+    assert(b.next_due_ns==100000000&&b.interval_index==0);
     RxFreshness x={0},y={0};assert(!rx_expire(&x,100000));
     assert(rx_accept(&x,100,3000)==RX_WAITING);assert(rx_accept(&y,100,2000)==RX_WAITING);
     assert(rx_accept(&y,2000,2000)==RX_ACTIVE);assert(rx_expire(&x,3100));

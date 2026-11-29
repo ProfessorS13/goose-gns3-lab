@@ -1,0 +1,6 @@
+interface:
+  display_name: "Isolated L2 Fault Tests"
+  short_description: "Test link impairments in owned virtual namespaces"
+
+policy:
+  allow_implicit_invocation: false

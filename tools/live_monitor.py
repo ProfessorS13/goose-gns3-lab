@@ -11,21 +11,39 @@ from types import SimpleNamespace
 from uuid import UUID, uuid5
 from xml.etree import ElementTree as ET
 
-from live_link import RateWindow, drawing_request
+from live_link import RateWindow, drawing_request, frame_tal_ms
 from live_link_probe import remote_run, sample
 
 
 FIELDS = ("device", "experiment", "run")
 READ_STATES = """import json, sys
 states = {}
-with open(sys.argv[1], encoding='utf-8', errors='replace') as log:
+freshness = {}
+events = {b'event=STATE_ACCEPTED': states, b'event=RX_FRAME_ACCEPTED': freshness,
+          b'event=SUBSCRIPTION_EXPIRED': freshness}
+with open(sys.argv[1], 'rb') as log:
+    if len(sys.argv) > 2:
+        size = log.seek(0, 2)
+        start = max(0, size - int(sys.argv[2]))
+        log.seek(max(0, start - 1))
+        if start:
+            log.readline()
     for line in log:
-        if line.startswith('event=STATE_ACCEPTED '):
-            head, _, _ = line.rstrip('\\n').partition(' detail=')
-            fields = dict(item.split('=', 1) for item in head.split())
-            states[fields['stream']] = line.rstrip('\\n')
-print(json.dumps(list(states.values())))
+        target = events.get(line.partition(b' ')[0])
+        if target is not None:
+            head, separator, _ = line.partition(b' detail=')
+            _, _, stream = head.partition(b' stream=')
+            if separator and stream and line.endswith(b'\\n'):
+                target[stream.partition(b' ')[0]] = line
+print(json.dumps([line.decode('utf-8', 'replace').rstrip()
+                  for line in [*states.values(), *freshness.values()]]))
 """
+RECENT_SUBSCRIPTION_LOG_BYTES = 2 * 1024 * 1024
+
+
+def read_recent_subscriptions(container, log):
+    return json.loads(remote_run(["docker", "exec", container, "python3", "-c", READ_STATES,
+                                  str(log), str(RECENT_SUBSCRIPTION_LOG_BYTES)]))
 
 
 @dataclass
@@ -73,9 +91,9 @@ def update_data(display, options, report, lines):
             except ValueError:
                 continue
         if event == "RX_FRAME_ACCEPTED" and mono.isdigit():
-            tal = re.fullmatch(r"tal_ms=([0-9]+)", detail)
-            if tal:
-                display.streams[stream] = int(mono), int(tal[1])
+            tal = frame_tal_ms(detail)
+            if tal is not None:
+                display.streams[stream] = int(mono), tal
         elif event == "SUBSCRIPTION_EXPIRED":
             display.streams[stream] = (0, 0)
 

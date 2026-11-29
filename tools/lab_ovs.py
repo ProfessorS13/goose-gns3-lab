@@ -13,7 +13,7 @@ from live_link_probe import remote_run
 MODES = {"access", "trunk", "native-tagged", "native-untagged"}
 MIRROR_NAME = "goose-panel"
 MIRROR_OWNER = "gns3-lab-panel"
-TAP_NAME = re.compile(r"tap-[a-z][a-z0-9_-]{0,10}")
+TAP_NAME = re.compile(r"tap-[a-z0-9][a-z0-9_-]{0,10}")
 
 
 def ovs(*args):

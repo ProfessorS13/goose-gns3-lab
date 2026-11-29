@@ -1,11 +1,10 @@
 """Measure GOOSE observation between TAPs in one completed dumpcap PCAPNG."""
 import argparse
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 from hashlib import file_digest
 import json
-import math
 from pathlib import Path
 import re
 import struct
@@ -85,36 +84,44 @@ def capture_metadata(source, size):
     return interfaces
 
 
-def frame_groups(source, interfaces, indexes, macs, timeout):
+def frame_groups(source, interfaces, indexes, macs, timeout, frame_numbers=None):
     groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     undecoded = defaultdict(int)
     command = ["tshark", "-n", "-r", "-", "-Y", "goose || eth.type == 0x88b8 || vlan.etype == 0x88b8", "-T", "fields", "-E", "occurrence=f"]
     command.extend(arg for field in FIELDS for arg in ("-e", field))
+    if frame_numbers is not None:
+        command.extend(("-e", "frame.number"))
     decoded = subprocess.run(command, stdin=source, capture_output=True, text=True,
                              encoding="utf8", timeout=timeout)
     if decoded.returncode:
         raise ValueError("TShark не смог разобрать PCAPNG.")
     for line in decoded.stdout.splitlines():
         row = line.split("\t")
+        number = int(row.pop()) if frame_numbers is not None else None
         index = int(row[0]) if row[0].isdigit() else -1
-        if index not in indexes or len(row) < 5 or row[4].lower() not in macs:
+        mac = row[4].lower() if len(row) >= 5 else ""
+        if index not in indexes or (mac and macs is not None and mac not in macs):
             continue
         if len(row) != len(FIELDS) or row[2] != row[3] or not all(row[:-1]) or row[-1]:
             undecoded[index] += 1
             continue
         at = int(Decimal(row[1]) * 10 ** 9)
-        stream = (row[4].lower(), row[5].lower(), f"0x{int(row[6], 0):04x}", *row[7:10])
-        groups[stream][interfaces[index]["name"]][tuple(row[10:-1])].append(at)
+        stream = (mac, row[5].lower(), f"0x{int(row[6], 0):04x}", *row[7:10])
+        tap, key = interfaces[index]["name"], tuple(row[10:-1])
+        groups[stream][tap][key].append(at)
+        if frame_numbers is not None:
+            frame_numbers.setdefault((stream, tap, key, at), []).append(number)
     return groups, undecoded
 
 
 def percentiles(samples, ranks):
     ordered = sorted(samples)
-    return {f"p{rank}_us": ordered[math.ceil(rank * len(ordered) / 100) - 1] / 1000
+    return {f"p{rank}_us": ordered[(rank * len(ordered) + 99) // 100 - 1] / 1000
             if ordered else None for rank in ranks}
 
 
-def compare(sent, received, start, end, wait, *, matches=None, source_start=None, source_end=None):
+def compare(sent, received, start, end, wait, *, matches=None, source_start=None, source_end=None,
+            send_end=None, evidence=None):
     source_start = start if source_start is None else source_start
     source_end = end if source_end is None else source_end
     last_eligible = end - wait
@@ -125,61 +132,73 @@ def compare(sent, received, start, end, wait, *, matches=None, source_start=None
     for key in sent.keys() | received.keys():
         inputs = sorted(at for at in sent.get(key, ()) if source_start <= at <= source_end)
         first = bisect_left(inputs, start)
-        last = bisect_right(inputs, last_eligible)
-        excluded += bisect_right(inputs, end) - last
+        stop = bisect_right(inputs, end) if send_end is None else bisect_left(inputs, send_end)
+        last = max(first, min(stop, bisect_right(inputs, last_eligible)))
+        excluded += max(0, stop - last)
+        if send_end is not None and first >= last:
+            continue
         arrivals = {}
         competing = set()
         for rx in sorted(at for at in received.get(key, ()) if start <= at <= end):
             rx_count += 1
-            left = bisect_left(inputs, rx - wait)
             right = bisect_right(inputs, rx)
-            if left == right:
+            if right == 0:
+                if max(right, first) < min(last, bisect_right(inputs, rx + wait)):
+                    negative += 1
                 if rx - wait < source_start or rx > source_end:
                     incomplete_coverage += 1
                 else:
                     missing_source += 1
-                    if max(right, first) < min(last, bisect_right(inputs, rx + wait)):
-                        negative += 1
-            elif right - left > 1:
+            elif right > 1:
+                # Identical send evidence cannot distinguish a delayed copy from a newer send.
                 ambiguous_rx += 1
-                competing.update(range(max(left, first), min(right, last)))
-            elif not first <= left < last:
+                competing.update(range(first, min(right, last)))
+            elif not first <= 0 < last:
                 excluded_source += 1
-            elif left in arrivals:
+            elif 0 in arrivals:
                 duplicates += 1
             else:
-                arrivals[left] = rx
+                arrivals[0] = rx
         ambiguous_source += len(competing)
         eligible.extend((inputs[index], key, arrivals.get(index)) for index in range(first, last))
 
     delays, variation = [], []
     reordered = 0
+    on_time = 0
+    source_times = Counter(at for at, _, _ in eligible)
     latest_arrival = previous = None
     for at, key, arrival in sorted(eligible, key=lambda frame: (frame[0], frame[1])):
+        if evidence is not None:
+            evidence.append((key, at, arrival))
         if arrival is None:
             previous = None
             continue
         if matches is not None:
             matches.append((key, arrival))
         delay = arrival - at
-        reordered += latest_arrival is not None and arrival < latest_arrival
-        latest_arrival = arrival if latest_arrival is None else max(latest_arrival, arrival)
-        if previous is not None:
-            variation.append(abs(delay - previous))
+        on_time += delay <= wait
+        ordered = source_times[at] == 1
+        if ordered:
+            reordered += latest_arrival is not None and arrival < latest_arrival
+            latest_arrival = arrival if latest_arrival is None else max(latest_arrival, arrival)
+            if previous is not None:
+                variation.append(abs(delay - previous))
         delays.append(delay)
-        previous = delay
+        previous = delay if ordered else None
 
-    return {"eligible": len(eligible), "observed": len(delays), "not_observed": len(eligible) - len(delays),
+    return {"eligible": len(eligible), "observed": on_time, "not_observed": len(eligible) - on_time,
+            "receiver_after_deadline": len(delays) - on_time, "receiver_unseen": len(eligible) - len(delays),
             "source_frames": len(eligible) + excluded, "excluded_at_edges": excluded, "ambiguous_source_frames": ambiguous_source,
             "receiver_frames": rx_count, "receiver_duplicates": duplicates, "receiver_reordered": reordered,
             "receiver_ambiguous": ambiguous_rx, "receiver_without_source": missing_source,
             "receiver_incomplete_source_coverage": incomplete_coverage,
             "receiver_for_excluded_source": excluded_source, "negative_timestamp_matches": negative,
-            "delay": {"samples": len(delays), **percentiles(delays, (50, 95, 99))},
+            "delay": {"samples": len(delays), "max_us": max(delays) / 1000 if delays else None,
+                      **percentiles(delays, (50, 95, 99))},
             "jitter_abs": {"samples": len(variation), **percentiles(variation, (95,))}}
 
 
-def read_observations(capture, taps, macs, *, include_hash=False, timeout=None):
+def read_observations(capture, taps, macs, *, include_hash=False, timeout=None, frame_numbers=None):
     with capture.open("rb", buffering=0) as source:
         digest = file_digest(source, "sha256").hexdigest() if include_hash else None
         source.seek(0)
@@ -191,7 +210,7 @@ def read_observations(capture, taps, macs, *, include_hash=False, timeout=None):
                 raise ValueError(f"{name}: в захвате должен быть ровно один интерфейс с таким именем.")
             by_name[name] = matches[0]
         source.seek(0)
-        groups, rejected = frame_groups(source, interfaces, set(by_name.values()), macs, timeout)
+        groups, rejected = frame_groups(source, interfaces, set(by_name.values()), macs, timeout, frame_numbers)
     metadata = {name: dict(interfaces[index], undecoded_goose=rejected[index])
                 for name, index in by_name.items()}
     return digest, metadata, groups
@@ -209,12 +228,13 @@ def observation_window(source, target, wait_ms):
             "source_end_ns": source["end_ns"]}
 
 
-def measure_stream(by_tap, publisher, subscriber, window, wait_ms, *, matches=None):
+def measure_stream(by_tap, publisher, subscriber, window, wait_ms, *, matches=None, evidence=None):
     if not window["window_available"]:
         return None
     row = compare(by_tap.get(publisher, {}), by_tap.get(subscriber, {}),
                   window["start_ns"], window["end_ns"], wait_ms * 1_000_000, matches=matches,
-                  source_start=window.get("source_start_ns"), source_end=window.get("source_end_ns"))
+                  source_start=window.get("source_start_ns"), source_end=window.get("source_end_ns"),
+                  send_end=window.get("send_end_ns"), evidence=evidence)
     reasons = []
     if not window["capture_counters_clean"]:
         reasons.append("capture_counters")

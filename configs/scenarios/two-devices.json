@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "Переключение КЦ и УСО-2",
+  "actions": [
+    {"at_ms": 0, "node": "kc-01", "stream": "kc01.commands", "values": [true, false]},
+    {"at_ms": 0, "node": "uso-02", "stream": "uso02.status", "values": [true, false]},
+    {"at_ms": 2000, "node": "kc-01", "stream": "kc01.commands", "values": [false, false]},
+    {"at_ms": 2000, "node": "uso-02", "stream": "uso02.status", "values": [false, false]}
+  ]
+}

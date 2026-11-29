@@ -5,26 +5,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-static uint64_t clock_ms(void) {
-    struct timespec t;
-    if(clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
-    return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
-}
-
-static LinkedList build_dataset(const StreamConfig *config, const SignalValue *values)
+static LinkedList build_dataset(PublicationRuntime *p)
 {
+    const StreamConfig *config = p->config;
     LinkedList head = LinkedList_create();
     if (!head) return NULL;
     LinkedList tail = head;
     for (size_t i = 0; i < config->signal_count; i++) {
         MmsValue *value = NULL;
         switch (config->signals[i].type) {
-            case SIGNAL_BOOLEAN: value = MmsValue_newBoolean(values[i].boolean); break;
-            case SIGNAL_INT32: value = MmsValue_newIntegerFromInt32(values[i].integer); break;
-            case SIGNAL_FLOAT32: value = MmsValue_newFloat(values[i].real); break;
+            case SIGNAL_BOOLEAN: value = MmsValue_newBoolean(p->current[i].boolean); break;
+            case SIGNAL_INT32:
+                value = MmsValue_newInteger(32);
+                if (value) MmsValue_setInt32(value, p->current[i].integer);
+                break;
+            case SIGNAL_FLOAT32: value = MmsValue_newFloat(p->current[i].real); break;
         }
+        p->elements[i] = value;
         if (value) tail = LinkedList_insertAfter(tail, value);
         if (!value || !tail) {
             if (value) MmsValue_delete(value);
@@ -45,23 +42,29 @@ static bool same_value(SignalType type, SignalValue left, SignalValue right)
     return false;
 }
 
-bool publisher_replace_dataset(PublicationRuntime *p, const SignalValue *candidate, uint64_t now)
+bool publisher_replace_dataset(PublicationRuntime *p, const SignalValue *candidate, uint64_t now,
+                               DatasetApplyTime *timing)
 {
     size_t count = p->config->signal_count;
     size_t i = 0;
     while (i < count && same_value(p->config->signals[i].type, p->current[i], candidate[i])) i++;
     if (i == count) return true;
     if (p->revision == UINT32_MAX) return false;
-    LinkedList replacement = build_dataset(p->config, candidate);
-    if (!replacement) return false;
-
-    LinkedList previous = p->values;
-    p->values = replacement;
+    /* This thread owns the encoder, values and snapshots. The whole update
+       becomes visible together before a publish or a control reply. */
+    timing->before_ns = device_log_monotonic_ns();
+    for (; i < count; i++) {
+        switch (p->config->signals[i].type) {
+            case SIGNAL_BOOLEAN: MmsValue_setBoolean(p->elements[i], candidate[i].boolean); break;
+            case SIGNAL_INT32: MmsValue_setInt32(p->elements[i], candidate[i].integer); break;
+            case SIGNAL_FLOAT32: MmsValue_setFloat(p->elements[i], candidate[i].real); break;
+        }
+    }
     memcpy(p->current, candidate, count * sizeof(*candidate));
     p->revision++;
     GoosePublisher_increaseStNum(p->publisher);
     publish_schedule_reset(&p->schedule, now);
-    LinkedList_destroyDeep(previous, (LinkedListValueDeleteFunction)MmsValue_delete);
+    timing->after_ns = device_log_monotonic_ns();
     return true;
 }
 
@@ -82,7 +85,7 @@ bool publisher_manager_init(PublisherManager *m,const DeviceConfig *config,uint6
     for(size_t i=0;i<m->count;i++) {
         PublicationRuntime *p=&m->items[i];p->config=&config->publications[i];
         for (size_t j = 0; j < p->config->signal_count; j++) p->current[j] = p->config->signals[j].initial;
-        p->values=build_dataset(p->config,p->current);
+        p->values=build_dataset(p);
         if(!p->values) {snprintf(error,size,"dataset allocation failed");publisher_manager_free(m);return false;}
         publish_schedule_reset(&p->schedule,now);
     }
@@ -104,13 +107,30 @@ bool publisher_manager_init(PublisherManager *m,const DeviceConfig *config,uint6
 bool publisher_manager_tick(PublisherManager *m,uint64_t now,char *error,size_t size) {
     for(size_t i=0;i<m->count;i++) {
         PublicationRuntime *p=&m->items[i];const StreamConfig *s=p->config;
-        if(now<p->schedule.next_due_ms) continue;
+        if(now<p->schedule.next_due_ns) continue;
+        uint32_t st, sq;
+        GoosePublisher_getSequence(p->publisher, &st, &sq);
+        uint64_t before=device_log_monotonic_ns();
+        if(!before) {snprintf(error,size,"monotonic clock failed");return false;}
         int rc=GoosePublisher_publish(p->publisher,p->values);p->attempts++;
-        uint64_t after=clock_ms();
-        device_logf("PUBLISH_ATTEMPT",s->stream_id,now,-1,false,0,0,"attempt=%llu rc=%d",(unsigned long long)p->attempts,rc);
+        uint64_t after=device_log_monotonic_ns();
+        device_log_rt("PUBLISH_ATTEMPT",s->stream_id,before/1000000,-1,true,st,sq,
+                      "attempt=%llu rc=%d revision=%u send_before_ns=%llu send_after_ns=%llu",
+                      (unsigned long long)p->attempts,rc,p->revision,
+                      (unsigned long long)before,(unsigned long long)after);
         if(rc<0) {snprintf(error,size,"publish failed: %s",s->stream_id);return false;}
         if(!after) {snprintf(error,size,"monotonic clock failed");return false;}
         publish_schedule_after_send(&p->schedule,after,s->retransmission_intervals_ms,s->interval_count,s->steady_interval_ms);
     }
     return true;
+}
+
+uint64_t publisher_manager_deadline(const PublisherManager *m)
+{
+    uint64_t earliest = 0;
+    for (size_t i = 0; i < m->count; i++) {
+        uint64_t due = m->items[i].schedule.next_due_ns;
+        if (!earliest || due < earliest) earliest = due;
+    }
+    return earliest;
 }

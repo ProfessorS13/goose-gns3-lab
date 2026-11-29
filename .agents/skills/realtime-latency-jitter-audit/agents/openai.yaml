@@ -1,0 +1,3 @@
+interface:
+  display_name: "Real-Time GOOSE Audit"
+  short_description: "Audit real-time GOOSE paths and measure timing"

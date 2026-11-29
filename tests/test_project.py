@@ -35,7 +35,16 @@ class ConfigTests(unittest.TestCase):
     def test_float_infinite(self):self.p["streams"][0]["dataset"][0]["initial"]=float("inf");self.invalid()
     def test_float_range(self):self.p["streams"][0]["dataset"][0]["initial"]=1e39;self.invalid()
     def test_integer_range(self):self.p["streams"][0]["dataset"][0].update(type="INT32",initial=2147483648);self.invalid()
-    def test_vlan(self):self.p["streams"][0]["goose"]["vlan"]["enabled"]=True;self.invalid()
+    def test_vlan(self):
+        for vid, pcp in ((0, 0), (0, 6), (37, 4), (4094, 7)):
+            with self.subTest(vid=vid, pcp=pcp):
+                self.p["streams"][0]["goose"]["vlan"] = dict(enabled=True, vid=vid, pcp=pcp)
+                self.assertEqual(validate(self.p), [])
+    def test_invalid_vlan(self):
+        for enabled, vid, pcp in ((False, 37, 0), (False, 0, 4), (True, 4095, 4), (True, 0, 8)):
+            with self.subTest(enabled=enabled, vid=vid, pcp=pcp):
+                self.p["streams"][0]["goose"]["vlan"] = dict(enabled=enabled, vid=vid, pcp=pcp)
+                self.invalid()
     def test_address_collision(self):
         a=self.p["streams"][0]["goose"];b=self.p["streams"][1]["goose"]
         b["appid"]=a["appid"];b["destination_mac"]=a["destination_mac"];self.invalid()

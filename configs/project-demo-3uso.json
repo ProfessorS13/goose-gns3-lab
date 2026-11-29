@@ -1,0 +1,320 @@
+{
+  "project_version": "1.0",
+  "project_id": "goose-demo-3uso-1kc",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd",
+  "experiment": {
+    "experiment_id": "exp-007-unified-base",
+    "duration_s": null,
+    "on_scenario_end": "continue_exchange"
+  },
+  "devices": [
+    {
+      "device_id": "kc-01",
+      "role": "kc",
+      "interface": "eth0",
+      "publications": [
+        "kc01.commands"
+      ],
+      "subscriptions": []
+    },
+    {
+      "device_id": "uso-01",
+      "role": "uso",
+      "interface": "eth0",
+      "publications": [],
+      "subscriptions": [
+        "kc01.commands"
+      ]
+    },
+    {
+      "device_id": "uso-02",
+      "role": "uso",
+      "interface": "eth0",
+      "publications": [],
+      "subscriptions": [
+        "kc01.commands"
+      ]
+    },
+    {
+      "device_id": "uso-03",
+      "role": "uso",
+      "interface": "eth0",
+      "publications": [],
+      "subscriptions": [
+        "kc01.commands"
+      ]
+    }
+  ],
+  "streams": [
+    {
+      "stream_id": "kc01.commands",
+      "publisher": "kc-01",
+      "goose": {
+        "appid": 1003,
+        "destination_mac": "01:0c:cd:01:00:13",
+        "gocb_ref": "kc01/LLN0$GO$gcbCommands",
+        "dataset_ref": "kc01/LLN0$Commands",
+        "go_id": "kc01.commands",
+        "conf_rev": 2,
+        "vlan": {
+          "enabled": true,
+          "vid": 0,
+          "pcp": 4
+        },
+        "timing": {
+          "profile_kind": "debug",
+          "retransmission_intervals_ms": [
+            20,
+            40,
+            80,
+            160
+          ],
+          "steady_interval_ms": 5,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "command_1",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "command_2",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_03",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_04",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_05",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_06",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_07",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_08",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_09",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_10",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_11",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_12",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_13",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_14",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_15",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_16",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_17",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_18",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_19",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_20",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_21",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_22",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_23",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_24",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_25",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_26",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_27",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_28",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_29",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_30",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_31",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_32",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_33",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_34",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_35",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_36",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_37",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_38",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_39",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_40",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_41",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_42",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_43",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_44",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_45",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_46",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_47",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "field_48",
+          "type": "BOOLEAN",
+          "initial": false
+        }
+      ]
+    }
+  ]
+}

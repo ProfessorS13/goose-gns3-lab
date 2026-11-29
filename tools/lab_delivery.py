@@ -10,7 +10,7 @@ from threading import Lock, Thread
 import time
 
 from analyze_goose_capture import frame_groups, measure_stream, observation_window
-from capture_goose_taps import MAX_BATCH, TICK_S
+from capture_goose_taps import CAPTURE_DROP_KEYS, MAX_BATCH, TICK_S
 from lab_journal import application_summary, open_journals
 
 
@@ -89,12 +89,18 @@ class CaptureWindow:
             return None
         observed_start = self.batches[0][0]["start_ns"]
         metadata = {tap: {"start_ns": start, "end_ns": cutoff, "observed_start_ns": observed_start,
-                          "dropped": 0, "undecoded_goose": 0}
+                          "dropped": 0, "drop_details": dict.fromkeys(CAPTURE_DROP_KEYS, 0), "undecoded_goose": 0}
                     for tap in self.taps}
         groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
         for batch, rows, invalid in self.batches:
             for index, tap in enumerate(self.taps):
                 metadata[tap]["dropped"] += batch["drops"][index]
+                counters = metadata[tap]["drop_details"]
+                if "drop_details" not in batch:
+                    metadata[tap]["drop_details"] = None
+                elif counters is not None:
+                    for key in CAPTURE_DROP_KEYS:
+                        counters[key] += batch["drop_details"][index][key]
                 metadata[tap]["undecoded_goose"] += invalid[index]
             for stream, per_tap in rows.items():
                 for tap, keys in per_tap.items():
@@ -227,12 +233,13 @@ class DeliveryWindows:
                 "delay": measured["delay"], "jitter": measured["jitter_abs"],
                 "delivery_pct": ratio * 100 if ratio is not None else None,
                 "capture_drops": [metadata[source]["dropped"], metadata[target]["dropped"]],
+                "capture_drop_details": [metadata[source].get("drop_details"), metadata[target].get("drop_details")],
                 "undecoded_goose": [metadata[source]["undecoded_goose"], metadata[target]["undecoded_goose"]],
                 "duplicates": measured["receiver_duplicates"], "reordered": measured["receiver_reordered"],
                 "ambiguous": measured["ambiguous_source_frames"], "negative": measured["negative_timestamp_matches"],
                 **{key: measured[key] for key in ("source_frames", "receiver_frames", "receiver_without_source", "receiver_ambiguous",
-                                                  "receiver_incomplete_source_coverage", "receiver_for_excluded_source",
-                                                  "excluded_at_edges", "not_observed", "quality_reasons")}}
+                                                  "receiver_incomplete_source_coverage", "receiver_for_excluded_source", "receiver_after_deadline",
+                                                  "excluded_at_edges", "not_observed", "receiver_unseen", "quality_reasons")}}
 
     def for_links(self, now, history_link=None):
         with self.lock:

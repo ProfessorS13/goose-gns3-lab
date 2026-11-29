@@ -1,0 +1,3 @@
+interface:
+  display_name: "Real-Time Environment Preflight"
+  short_description: "Check Linux capture and real-time prerequisites"

@@ -14,10 +14,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
-from uuid import UUID
+from uuid import UUID, uuid5
 
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -79,7 +80,7 @@ def network(bridge, taps, owner="gns3"):
 
 
 def install_network_service(project, bridge, taps, user):
-    service = "gns3-goose-network.service"
+    service = f"gns3-goose-network-{project}.service"
     command = shlex.join(map(str, [sys.executable, INSTALL / "scripts/deploy_lab.py", "--network", bridge, *taps,
                                    "--network-project", project, "--user", user]))
     (UNITS / service).write_text(
@@ -148,13 +149,18 @@ def web_assets(web, panel_url):
     backup = INSTALL / "original-index.html"
     if not backup.exists():
         shutil.copyfile(index, backup)
+    revisions = {}
     for file in ("panel.js", "panel.css"):
-        shutil.copyfile(INSTALL / "assets/panel" / file, web / ("gns3-lab-" + file))
-    content = re.sub(r'<link[^>]*href="/static/web-ui/gns3-lab-panel\.css"[^>]*>', "", content)
-    content = re.sub(r'<script[^>]*src="/static/web-ui/gns3-lab-panel\.js"[^>]*></script>', "", content)
+        data = (INSTALL / "assets/panel" / file).read_bytes()
+        if file == "panel.css":
+            data += b"\n" + (INSTALL / "assets/offline-review.css").read_bytes()
+        revisions[file] = hashlib.sha256(data).hexdigest()[:12]
+        (web / ("gns3-lab-" + file)).write_bytes(data)
+    content = re.sub(r'<link[^>]*href="/static/web-ui/gns3-lab-panel\.css(?:\?[^"]*)?"[^>]*>', "", content)
+    content = re.sub(r'<script[^>]*src="/static/web-ui/gns3-lab-panel\.js(?:\?[^"]*)?"[^>]*></script>', "", content)
     asset_tags = (
-        '<link rel="stylesheet" href="/static/web-ui/gns3-lab-panel.css">'
-        '<script defer src="/static/web-ui/gns3-lab-panel.js" '
+        f'<link rel="stylesheet" href="/static/web-ui/gns3-lab-panel.css?v={revisions["panel.css"]}">'
+        f'<script defer src="/static/web-ui/gns3-lab-panel.js?v={revisions["panel.js"]}" '
         f'data-panel-api="{html.escape(panel_url, quote=True)}"></script>'
     )
     index.write_text(content.replace("</body>", asset_tags + "</body>"), encoding="utf-8")
@@ -168,7 +174,127 @@ def override(unit, command, user, dependencies=""):
         f"\nUser={user}\n", encoding="utf-8")
 
 
+def install_project_runtime(project, config, image, user, gns3):
+    service = f"gns3-goose-autostart-{project}.service"
+    network_unit = f"gns3-goose-network-{project}.service"
+    binary = INSTALL / "runtime" / f"goose-device-{project}"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        staged = Path(temporary) / "goose-device"
+        container = run("docker", "create", "--network", "none", image, capture=True)
+        try:
+            run("docker", "cp", f"{container}:/usr/local/bin/goose-device", staged)
+            if not staged.is_file() or not staged.stat().st_size:
+                raise ValueError(f"Runtime executable missing from {image}")
+            run("install", "-m", "0755", staged, binary)
+        finally:
+            run("docker", "rm", container)
+    (UNITS / service).write_text(
+        "[Unit]\nDescription=GOOSE runtime for project " + project + "\n"
+        f"After=gns3.service docker.service {network_unit}\n"
+        f"Requires=gns3.service docker.service {network_unit}\n\n"
+        "[Service]\nType=simple\nStateDirectory=gns3-lab-panel\n"
+        "Environment=PYTHONDONTWRITEBYTECODE=1\nRestart=on-failure\nRestartSec=3\n\n"
+        "[Install]\nWantedBy=multi-user.target\n", encoding="utf-8")
+    override(service, [sys.executable, INSTALL / "tools/gns3_autostart.py", "--config", config,
+                       "--binary", binary, "--image", image, "--state", STATE, "--gns3", gns3], user)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", service)
+    run("systemctl", "restart", service)
+    run("systemctl", "is-active", service)
+    return binary
+
+
+def write_profile(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    temporary.chmod(0o644)
+    temporary.replace(path)
+
+
+def check_legacy_binding(project):
+    if not (UNITS / "gns3-goose-autostart.service").exists():
+        return
+    if (INSTALL / "configs" / "projects.d" / f"{project}.json").exists():
+        return
+    for path in (INSTALL / "configs").glob("*autostart.json"):
+        if json.loads(path.read_text(encoding="utf-8")).get("project_id") == project:
+            raise ValueError(
+                f"Project {project} already uses a legacy autostart. Keep its existing binding "
+                "or migrate that service before installing another one for the same project."
+            )
+
+
+def register_project(args, image, project, bridge, switch, taps):
+    nodes = api(args.gns3, f"projects/{project}/nodes")
+    config = INSTALL / "configs" / f"runtime-{project}.json"
+    write_profile(config, {"project_id": project, "nodes": {
+        n["node_id"]: {"device": n["name"], "profile": "base"} for n in nodes
+        if n["name"] in POSITIONS and n["node_type"] == "docker"
+    }})
+    install_network_service(project, bridge, taps, args.user)
+    binary = install_project_runtime(project, config, image, args.user, args.gns3)
+    write_profile(INSTALL / "configs" / "projects.d" / f"{project}.json", {
+        "ovs_node": switch, "bridge": bridge, "image": image,
+        "autostart_config": str(config), "runtime_binary": str(binary),
+    })
+    return config, binary
+
+
+def enable_web_project(project):
+    from fcntl import LOCK_EX, flock
+    config_dir = INSTALL / "configs"
+    settings = argparse.Namespace(**json.loads((config_dir / "web-provisioning.json").read_text(encoding="utf-8")))
+    profile = config_dir / "projects.d" / f"{project}.json"
+    switch = str(uuid5(UUID(project), "goose-lab-ovs"))
+    suffix = UUID(project).hex[:10]
+    bridge = f"br-g{suffix}"
+    taps = [f"tap-{suffix}{index}" for index in range(3)]
+    with (config_dir / ".web-provisioning.lock").open("a") as lock:
+        flock(lock, LOCK_EX)
+        if profile.exists():
+            return
+        nodes = api(settings.gns3, f"projects/{project}/nodes")
+        if nodes and not (len(nodes) == 1 and nodes[0]["node_id"] == switch
+                          and nodes[0]["node_type"] == "cloud"):
+            raise ValueError("Подключение из Web поддерживается для пустой схемы.")
+        for other in profile.parent.glob("*.json"):
+            if json.loads(other.read_text(encoding="utf-8")).get("bridge") == bridge:
+                raise ValueError("Мост OVS уже занят другим проектом.")
+        run("docker", "image", "inspect", "--format", "{{.Id}}", settings.image, capture=True)
+        network(bridge, taps, settings.user)
+        if not nodes:
+            created = api(settings.gns3, f"projects/{project}/nodes", {
+                "node_id": switch, "name": "OVS", "node_type": "cloud", "compute_id": "local",
+                "x": 0, "y": 0, "symbol": ":/symbols/classic/ethernet_switch.svg",
+                "properties": {"ports_mapping": [
+                    {"name": tap, "interface": tap, "type": "tap", "port_number": index}
+                    for index, tap in enumerate(taps)
+                ]},
+            })
+            if created["node_id"] != switch:
+                raise ValueError("GNS3 did not preserve the assigned OVS node UUID.")
+        register_project(settings, settings.image, project, bridge, switch, taps)
+
+
+def install_web_provisioning(user, gns3, image):
+    helper = INSTALL / "scripts" / "deploy_lab.py"
+    for path in (helper, helper.parent, INSTALL, INSTALL / "configs"):
+        stat = path.lstat()
+        if path.is_symlink() or stat.st_uid != 0 or stat.st_mode & 0o022:
+            raise ValueError(f"Web provisioning requires a root-owned, protected path: {path}")
+    write_profile(INSTALL / "configs" / "web-provisioning.json", {"user": user, "gns3": gns3, "image": image})
+    rule = f"{user} ALL=(root) NOPASSWD: /usr/bin/python3 -I -B {helper} --web-activate\n"
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "gns3-goose-web"
+        path.write_text(rule, encoding="ascii")
+        run("visudo", "-cf", path)
+        run("install", "-m", "0440", path, "/etc/sudoers.d/gns3-goose-web")
+
+
 def install_services(args, web, image, project, bridge, switch, taps):
+    check_legacy_binding(project)
     for row in json.loads((SOURCE / "RELEASE_MANIFEST.json").read_text())["files"]:
         source, target = SOURCE / row["path"], INSTALL / row["path"]
         if source.resolve() != target.resolve():
@@ -179,28 +305,21 @@ def install_services(args, web, image, project, bridge, switch, taps):
     if not python.exists():
         run(sys.executable, "-m", "venv", INSTALL / "venv")
     run(python, "-m", "pip", "install", "-r", INSTALL / "requirements.txt")
-    nodes = api(args.gns3, f"projects/{project}/nodes")
-    config = INSTALL / "configs/deployment-autostart.json"
-    config.write_text(json.dumps({"project_id": project, "nodes": {
-        n["node_id"]: {"device": n["name"], "profile": "base"} for n in nodes
-        if n["name"] in POSITIONS and n["node_type"] == "docker"
-    }}, indent=2) + "\n", encoding="utf-8")
     panel_unit = "gns3-lab-panel.service"
-    runtime_unit = "gns3-goose-autostart.service"
-    install_network_service(project, bridge, taps, args.user)
-    override(panel_unit, [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE,
-                          "--autostart-config", config,
-                          "--project", project, "--ovs-node", switch, "--bridge", bridge, "--gns3", args.gns3,
-                          "--origin", args.origin, "--listen", args.listen, "--port", args.port], args.user)
-    override(runtime_unit, [python, INSTALL / "tools/gns3_autostart.py", "--config", config,
-                            "--binary", INSTALL / "runtime/goose-device-live.2",
-                            "--state", STATE, "--gns3", args.gns3], args.user)
+    config, binary = register_project(args, image, project, bridge, switch, taps)
+    install_web_provisioning(args.user, args.gns3, image)
+    if not (UNITS / panel_unit).exists():
+        shutil.copyfile(INSTALL / "scripts" / panel_unit, UNITS / panel_unit)
+        override(panel_unit, [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE,
+                              "--autostart-config", config, "--image", image, "--runtime-binary", binary,
+                              "--project", project, "--ovs-node", switch, "--bridge", bridge,
+                              "--gns3", args.gns3, "--origin", args.origin,
+                              "--listen", args.listen, "--port", args.port], args.user)
     web_assets(web, args.panel_url)
-    shutil.copyfile(INSTALL / "scripts" / panel_unit, UNITS / panel_unit)
-    run("sh", INSTALL / "scripts/install-goose-autostart.sh", image)
+    run("systemctl", "daemon-reload")
     run("systemctl", "enable", panel_unit)
     run("systemctl", "restart", panel_unit)
-    run("systemctl", "is-active", panel_unit, runtime_unit)
+    run("systemctl", "is-active", panel_unit)
 
 
 def root_url(value):
@@ -217,6 +336,7 @@ def main():
     target.add_argument("--create", metavar="NAME", help="create a new isolated three-device topology")
     target.add_argument("--project", type=UUID, help="bind an existing OVS topology")
     target.add_argument("--network", nargs="+", help=argparse.SUPPRESS)
+    target.add_argument("--web-activate", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--network-project", type=UUID, help=argparse.SUPPRESS)
     parser.add_argument("--ovs-node", type=UUID)
     parser.add_argument("--bridge")
@@ -235,6 +355,12 @@ def main():
     try:
         if os.geteuid() != 0:
             raise ValueError("Run with sudo on the GNS3 Linux VM.")
+        if args.web_activate:
+            if SOURCE != INSTALL:
+                raise ValueError("Web activation must run from the installed, root-owned copy.")
+            project = str(UUID(sys.stdin.readline(80).strip()))
+            enable_web_project(project)
+            return
         if args.network:
             bridge, *taps = args.network
             if args.network_project:
@@ -249,7 +375,7 @@ def main():
         if SOURCE == INSTALL:
             raise ValueError("Run from a fresh checkout separate from /opt/gns3-lab-panel.")
         run(sys.executable, SOURCE / "tools/verify_release.py")
-        for command in ("docker", "ip", "ovs-vsctl", "dumpcap", "tshark", "systemctl", "runuser", "sudo"):
+        for command in ("docker", "ip", "tc", "ethtool", "ovs-vsctl", "dumpcap", "tshark", "systemctl", "runuser", "sudo"):
             if not shutil.which(command):
                 raise ValueError(f"Required command unavailable: {command}")
         if not find_library("pcap"):

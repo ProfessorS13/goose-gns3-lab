@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "passports",
+    "virtual_switch",
+    "experiment"
+  ],
+  "properties": {
+    "format": {
+      "const": "goose-switch-snapshot/v1"
+    },
+    "passports": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "id",
+          "parameters"
+        ]
+      }
+    },
+    "virtual_switch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bridge",
+        "ports",
+        "issues"
+      ],
+      "properties": {
+        "bridge": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ports": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "passport_id",
+              "effective",
+              "verified"
+            ],
+            "properties": {
+              "passport_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effective": {
+                "$ref": "#/$defs/settings"
+              },
+              "verified": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "experiment": {
+      "$ref": "#/$defs/settings"
+    }
+  },
+  "$defs": {
+    "settings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "value",
+          "source"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "not": {
+              "type": "null"
+            }
+          },
+          "source": {
+            "enum": [
+              "lab_assumption",
+              "manual_override",
+              "kernel_default",
+              "observed_legacy",
+              "scenario_configuration"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

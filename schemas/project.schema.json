@@ -147,13 +147,17 @@
                 "type": "object",
                 "properties": {
                   "enabled": {
-                    "const": false
+                    "type": "boolean"
                   },
                   "vid": {
-                    "const": 0
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4094
                   },
                   "pcp": {
-                    "const": 0
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 7
                   }
                 },
                 "required": [
@@ -161,6 +165,8 @@
                   "vid",
                   "pcp"
                 ],
+                "if": { "properties": { "enabled": { "const": false } } },
+                "then": { "properties": { "vid": { "const": 0 }, "pcp": { "const": 0 } } },
                 "additionalProperties": false
               },
               "timing": {

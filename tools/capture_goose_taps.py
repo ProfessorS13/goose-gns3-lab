@@ -22,6 +22,16 @@ GOOSE_FILTER = (
 )
 MAX_BATCH = 8 * 1024 * 1024
 TICK_S = 2
+PCAP_BUFFER_TIMEOUT_MS = 25
+CAPTURE_DROP_KEYS = ("pcap_buffer", "interface", "batch_limit")
+
+
+def clock_discontinuity(batch):
+    """Check whether disjoint wall-to-monotonic offset bounds differ by over 1 ms."""
+    start, end = batch["start_ns"], batch["end_ns"]
+    lower_start, upper_start = start - batch["start_mono_ns"], start - batch["start_before_wall_ns"]
+    lower_end, upper_end = end - batch["end_mono_ns"], end - batch["before_wall_ns"]
+    return max(lower_end - upper_start, lower_start - upper_end) > 1_000_000
 
 
 class Header(Structure):
@@ -65,9 +75,10 @@ class Tap:
             raise OSError(f"{name}: {error.value.decode(errors='replace')}")
         stack.callback(lib.pcap_close, self.handle)
         self.check(lib.pcap_set_snaplen(self.handle, 65535))
-        self.check(lib.pcap_set_buffer_size(self.handle, 1024 * 1024))
-        self.check(lib.pcap_set_timeout(self.handle, 50))
-        self.check(lib.pcap_set_immediate_mode(self.handle, 1))
+        self.check(lib.pcap_set_buffer_size(self.handle, 8 * 1024 * 1024))
+        # Linux can pack multiple frames into each block when immediate mode is off.
+        self.check(lib.pcap_set_timeout(self.handle, PCAP_BUFFER_TIMEOUT_MS))
+        self.check(lib.pcap_set_immediate_mode(self.handle, 0))
         self.check(lib.pcap_set_tstamp_precision(self.handle, 1))
         self.check(lib.pcap_activate(self.handle))
         if lib.pcap_datalink(self.handle) != 1:
@@ -95,9 +106,9 @@ class Tap:
         self.check(self.lib.pcap_stats(self.handle, byref(stats)))
         return stats.dropped, stats.interface_dropped
 
-    def drops(self):
+    def drop_deltas(self):
         current = self.stats()
-        delta = sum((after - before) % (1 << 32) for before, after in zip(self.counter, current))
+        delta = tuple((after - before) % (1 << 32) for before, after in zip(self.counter, current))
         self.counter = current
         return delta
 
@@ -138,6 +149,9 @@ def capture_batches(names):
         taps = [Tap(lib, name, stack) for name in names]
         descriptors = {tap.fd: (index, tap) for index, tap in enumerate(taps)}
         initial = preamble(names)
+        # Opening earlier TAPs can accumulate drops before all ports are ready.
+        setup_drops = [dict(zip(CAPTURE_DROP_KEYS[:2], tap.drop_deltas())) for tap in taps]
+        start_before = time.monotonic_ns()
         start_wall = time.time_ns()
         start_mono = time.monotonic_ns()
         period = TICK_S * 10 ** 9
@@ -155,17 +169,24 @@ def capture_batches(names):
                             continue
                         body = struct.pack("<IIIII", index, at >> 32, at & 0xFFFFFFFF, len(packet), length)
                         data.extend(block(6, body + align(packet)))
-            drops = [tap.drops() + skipped[index] for index, tap in enumerate(taps)]
+            drop_details = [dict(zip(CAPTURE_DROP_KEYS, (*tap.drop_deltas(), skipped[index])))
+                            for index, tap in enumerate(taps)]
+            drops = [sum(counters.values()) for counters in drop_details]
             before_wall = time.monotonic_ns()
             end_wall = time.time_ns()
             end_mono = time.monotonic_ns()
             elapsed_ns = end_mono - start_mono
             header = {"length": len(data), "start_ns": start_wall, "end_ns": end_wall,
+                      "start_before_wall_ns": start_before, "start_mono_ns": start_mono,
                       "end_mono_ns": end_mono, "before_wall_ns": before_wall, "drops": drops,
-                      "clock_step": abs((end_wall - start_wall) - elapsed_ns) > 50_000_000,
+                      "drop_details": drop_details,
                       "capture_gap": elapsed_ns > period + 1_000_000_000}
+            if setup_drops is not None:
+                header["setup_drops"] = setup_drops
+                setup_drops = None
+            header["clock_step"] = clock_discontinuity(header)
             yield header, data
-            start_wall, start_mono = end_wall, end_mono
+            start_before, start_wall, start_mono = before_wall, end_wall, end_mono
 
 
 def write_batches(names, output):
@@ -176,29 +197,44 @@ def write_batches(names, output):
             output.flush()
 
 
-def write_pcapng(names, output, duration):
+def write_clock_record(output, event, **data):
+    if output is not None:
+        output.write(json.dumps({"event": event, **data}) + "\n")
+        output.flush()
+
+
+def write_pcapng(names, output, duration, clock_output=None, stop_file=None):
     prefix = preamble(names)
     output.write(prefix)
     captured = [0] * len(names)
     dropped = [0] * len(names)
     start = end = None
+    stop_seen = False
+    if clock_output is not None:
+        write_clock_record(clock_output, "capture_started", version=1, taps=names,
+                           boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                           timens_offsets=Path("/proc/self/timens_offsets").read_text().splitlines())
     with closing(capture_batches(names)) as batches:
         for header, data in batches:
+            write_clock_record(clock_output, "capture_batch", **header)
             if header["clock_step"] or header["capture_gap"]:
                 raise OSError("Capture interrupted by a VM clock step or scheduling pause")
             if start is None:
                 start = header["start_ns"]
-                end = start + duration * 10**9
+                end = start + duration * 10**9 if duration is not None else None
+            if not stop_seen and stop_file is not None and stop_file.exists():
+                stop_seen = True
+                end = header["end_ns"] if end is None else min(end, header["end_ns"])
             dropped = [total + change for total, change in zip(dropped, header["drops"])]
             offset = len(prefix)
             while offset < len(data):
                 _, size, index, high, low = struct.unpack_from("<IIIII", data, offset)
                 timestamp = (high << 32) | low
-                if start <= timestamp <= end:
+                if start <= timestamp and (end is None or timestamp <= end):
                     output.write(data[offset:offset + size])
                     captured[index] += 1
                 offset += size
-            if header["end_ns"] >= end + TICK_S * 10**9:
+            if end is not None and header["end_ns"] >= end + PCAP_BUFFER_TIMEOUT_MS * 10**6:
                 break
     def stamp(ns):
         return struct.pack("<II", ns >> 32, ns & 0xFFFFFFFF)
@@ -210,6 +246,8 @@ def write_pcapng(names, output, duration):
         body += option(4, struct.pack("<Q", count)) + option(5, struct.pack("<Q", loss))
         output.write(block(5, body + option(0, b"")))
     output.flush()
+    write_clock_record(clock_output, "capture_finished", start_ns=start, end_ns=end,
+                       captured=captured, dropped=dropped)
 
 
 def main():
@@ -217,7 +255,12 @@ def main():
     parser.add_argument("bridge")
     parser.add_argument("taps", nargs="+")
     parser.add_argument("--duration", type=int, help="write a completed PCAPNG for this many seconds")
+    parser.add_argument("--stop-file", type=Path, help="finalize the capture when this file appears")
+    parser.add_argument("--clock-metadata", action="store_true",
+                        help="write clock anchors as JSON Lines to stderr with --duration")
     args = parser.parse_args()
+    if args.clock_metadata and args.duration is None and args.stop_file is None:
+        parser.error("--clock-metadata requires --duration or --stop-file")
     if args.duration is not None and not 1 <= args.duration <= 300:
         parser.error("Capture duration must be from 1 to 300 seconds")
     if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", args.bridge)
@@ -232,10 +275,11 @@ def main():
         if not flags.is_file() or int(flags.read_text(), 0) & 3 != 2:
             parser.error(f"{name}: expected a Linux TAP interface")
     try:
-        if args.duration is None:
+        if args.duration is None and args.stop_file is None:
             write_batches(args.taps, sys.stdout.buffer)
         else:
-            write_pcapng(args.taps, sys.stdout.buffer, args.duration)
+            write_pcapng(args.taps, sys.stdout.buffer, args.duration,
+                         sys.stderr if args.clock_metadata else None, args.stop_file)
     except BrokenPipeError:
         sys.stdout = open("/dev/null", "w")
     except (OSError, ValueError) as error:

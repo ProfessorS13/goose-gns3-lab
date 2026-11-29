@@ -1,0 +1,3 @@
+interface:
+  display_name: "GOOSE Protocol Validator"
+  short_description: "Validate GOOSE wire captures and state transitions"

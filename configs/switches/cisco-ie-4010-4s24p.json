@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "id": "cisco-ie-4010-4s24p-ios-15.2-4-ec",
+  "model": "Cisco IE-4010-4S24P",
+  "firmware": "IOS 15.2(4)EC",
+  "tier": "station_rack",
+  "sources": {
+    "datasheet": {
+      "url": "https://www.cisco.com/c/en/us/products/collateral/switches/industrial-ethernet-4010-series-switches/datasheet-c78-737279.html",
+      "section": "Tables 2 and 7"
+    },
+    "hardware": {
+      "url": "https://www.cisco.com/c/en/us/td/docs/switches/lan/cisco_ie4010/hardware/installation/guide/b-cisco-ie-4010-switch-hardware-installation-guide/m-product-overview.html",
+      "section": "Product Overview"
+    },
+    "qos": {
+      "url": "https://www.cisco.com/c/en/us/td/docs/switches/lan/cisco_ie4010/software/release/15-2_4_EC/configuration/guide/scg-ie4010_5000/swqos.html",
+      "section": "Scheduling and Queue Limits"
+    }
+  },
+  "parameters": {
+    "copper_ports": {
+      "status": "documented",
+      "value": 24,
+      "source": "hardware"
+    },
+    "sfp_ports": {
+      "status": "documented",
+      "value": 4,
+      "source": "hardware"
+    },
+    "copper_speeds_mbps": {
+      "status": "documented",
+      "value": [
+        10,
+        100,
+        1000
+      ],
+      "source": "hardware"
+    },
+    "sfp_speeds_mbps": {
+      "status": "documented",
+      "value": [
+        100,
+        1000
+      ],
+      "source": "hardware"
+    },
+    "forwarding_bandwidth_gbps": {
+      "status": "documented",
+      "value": 28,
+      "source": "datasheet"
+    },
+    "full_duplex_switching_bandwidth_gbps": {
+      "status": "documented",
+      "value": 56,
+      "source": "datasheet"
+    },
+    "aggregate_forwarding_mpps": {
+      "status": "documented",
+      "value": 41.67,
+      "source": "datasheet",
+      "condition": "64-byte Ethernet frames"
+    },
+    "egress_queues_per_port": {
+      "status": "documented",
+      "value": 4,
+      "source": "datasheet"
+    },
+    "unicast_mac_entries": {
+      "status": "documented",
+      "value": 16000,
+      "source": "datasheet"
+    },
+    "igmp_groups": {
+      "status": "documented",
+      "value": 1000,
+      "source": "datasheet"
+    },
+    "vlans": {
+      "status": "documented",
+      "value": 1000,
+      "source": "datasheet"
+    },
+    "ipv4_mac_security_aces": {
+      "status": "documented",
+      "value": 1000,
+      "source": "datasheet",
+      "condition": "Default TCAM template only"
+    },
+    "qos_modes": {
+      "status": "documented",
+      "value": [
+        "CBWFQ",
+        "Strict Priority",
+        "Priority Policing",
+        "WTD"
+      ],
+      "source": "qos"
+    },
+    "qos_cli_min_rate_kbps": {
+      "status": "documented",
+      "value": 64,
+      "source": "qos",
+      "condition": "Minimum configurable CBWFQ or shaping rate where specified"
+    },
+    "shared_packet_buffer_bytes": {
+      "status": "unknown",
+      "value": null,
+      "source": null
+    },
+    "fabric_latency_us": {
+      "status": "unknown",
+      "value": null,
+      "source": null
+    },
+    "fabric_jitter_us": {
+      "status": "unknown",
+      "value": null,
+      "source": null
+    },
+    "forwarding_mode": {
+      "status": "unknown",
+      "value": null,
+      "source": null
+    }
+  }
+}

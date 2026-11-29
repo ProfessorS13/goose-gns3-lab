@@ -1,0 +1,45 @@
+.goose-review { color-scheme: light; --ink: #142b3a; --muted: #486071; --rule: #bccdd8; --paper: #f6f8fa; --accent: #08777b; }
+.goose-review * { box-sizing: border-box; }
+.goose-review { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 "Segoe UI", sans-serif; }
+.goose-review .review-banner, .goose-review nav, .goose-review .review-page { padding-inline: max(24px, calc((100vw - 1280px) / 2)); }
+.goose-review .review-banner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-block: 15px; background: #142b3a; color: #fff; }
+.goose-review .review-banner strong { font-size: 18px; }
+.goose-review .review-banner span { color: #cedeeb; }
+.goose-review nav { display: flex; flex-wrap: wrap; gap: 0 24px; border-bottom: 1px solid var(--rule); }
+.goose-review nav a { padding: 10px 3px 8px; text-decoration: none; color: var(--ink); border-bottom: 3px solid transparent; }
+.goose-review nav a[aria-current="page"] { border-color: var(--accent); font-weight: 700; }
+.goose-review .review-page { padding-block: 18px 36px; }
+.goose-review h1 { margin: 0 0 12px; font-size: 27px; }
+.goose-review p { max-width: 82ch; }
+.goose-review a { color: #125a7d; }
+.goose-review :focus-visible { outline: 2px solid #165fd1; outline-offset: 3px; }
+.goose-review .muted { color: var(--muted); }
+.goose-review form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 10px 0 17px; border-bottom: 1px solid var(--rule); margin-bottom: 16px; }
+.goose-review label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+.goose-review input, .goose-review select, .goose-review button { font: inherit; min-height: 38px; border: 1px solid var(--rule); border-radius: 4px; padding: 5px 9px; background: #fff; color: var(--ink); }
+.goose-review input { width: min(100%, 170px); font-variant-numeric: tabular-nums; }
+.goose-review select { max-width: min(380px, calc(100vw - 48px)); }
+.goose-review button { background: #0e6b72; border-color: #0e6b72; color: #fff; cursor: pointer; }
+.goose-review form > a { padding: 7px 2px; }
+.goose-review .measures { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 15px; }
+.goose-review .measures > div { border-top: 2px solid var(--rule); padding: 8px 0; }
+.goose-review .measures dd { margin: 0; font-size: 23px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.goose-review .table-scroll { overflow-x: auto; }
+.goose-review table { border-collapse: collapse; width: 100%; background: #fff; font-variant-numeric: tabular-nums; }
+.goose-review td, .goose-review th { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--rule); }
+.goose-review th { background: #e5eef2; font-size: 14px; }
+.goose-review .pagination { word-spacing: 4px; }
+.goose-review .network { width: 100%; max-height: 530px; border: 1px solid var(--rule); background: #edf3f6; }
+.goose-review .network line { stroke: #819bad; stroke-width: 2; }
+.goose-review .network line.active { stroke: var(--accent); stroke-width: 4; }
+.goose-review .network text { text-anchor: middle; fill: var(--ink); font-weight: 600; }
+.goose-review .network .tap { font-size: 12px; paint-order: stroke; stroke: #edf3f6; stroke-width: 5; }
+.goose-review .network rect { fill: #fff; stroke: #819bad; stroke-width: 2; }
+.goose-review .network .switch rect { fill: #d8e8f0; }
+.goose-review .network .active rect { fill: #d8f3eb; stroke: var(--accent); }
+.goose-review .timeline { display: block; width: min(100%, 720px); height: auto; background: #edf3f6; }
+.goose-review .time-labels { display: flex; justify-content: space-between; width: min(100%, 720px); }
+.goose-review .outcome-0 { fill: #08777b; }
+.goose-review .outcome-1 { fill: #c0881b; }
+.goose-review .outcome-2 { fill: #667986; }
+@media (max-width: 600px) { .goose-review :is(.review-banner, nav, .review-page) { padding-inline: 14px; } .goose-review :is(label, select) { width: 100%; } }
