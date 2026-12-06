@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -148,3 +149,72 @@ class LocalDatagramFixture(unittest.TestCase):
             proc = subprocess.run([self.binary, "live", "star", *args, "1"], capture_output=True)
             self.assertNotEqual(proc.returncode, 0)
             self.assertNotIn(b"eth0", proc.stderr)
+
+    @unittest.skipUnless(shutil.which("cc"), "Linux fixture linker required for the socket guard")
+    def test_cascade_rejects_invalid_live_arguments_before_any_socket(self):
+        guarded_binary = Path(self.temp.name) / "reject-before-socket"
+        # A regression reaching socket() exits with a distinct status and cannot open a socket.
+        trap = """#include <stdio.h>
+#include <stdlib.h>
+int __wrap_socket(int domain, int type, int protocol) {
+    fprintf(stderr, "unexpected socket(%d,%d,%d)\\n", domain, type, protocol);
+    exit(99);
+}
+"""
+        subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        str(ROOT / "tools/goose_bg_source.c"), "-x", "c", "-", "-Wl,--wrap=socket",
+                        "-o", str(guarded_binary)], input=trap, text=True, check=True)
+        policy_error = "Live control requires PCP 0 and less than 100 Mbit/s including L1 overhead"
+        for rate, size, pcp, error in ((95001, 1500, 0, "Argument outside the finite fixture range"),
+                                       (95000, 60, 0, policy_error), (50000, 1500, 4, policy_error)):
+            with self.subTest(rate=rate, size=size, pcp=pcp):
+                result = subprocess.run([guarded_binary, "live", "cascade", str(rate), str(size), str(pcp), "5"],
+                                        timeout=2, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr.strip(), error)
+                self.assertEqual(result.stdout, "")
+
+    def test_high_rates_on_local_socketpair(self):
+        size, seconds = 1500, 2
+        header = bytes.fromhex("0200000003020200000003018100000088b5") + b"GNS3"
+        for rate in (110000, 125000):
+            with self.subTest(rate_kbps=rate):
+                tx, rx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+                with tx, rx, subprocess.Popen([self.binary, "local", str(tx.fileno()), str(rate), str(size),
+                                               "0", str(seconds)], pass_fds=(tx.fileno(),),
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                    rx.settimeout(0.05)
+                    count = 0
+                    deadline = time.monotonic() + seconds + 3
+                    try:
+                        while time.monotonic() < deadline:
+                            try:
+                                frame = rx.recv(size + 1)
+                            except TimeoutError:
+                                if proc.poll() is not None:
+                                    break
+                                continue
+                            self.assertEqual(len(frame), size)
+                            self.assertEqual(frame[:22], header)
+                            count += 1
+                            self.assertEqual(struct.unpack_from("!Q", frame, 22)[0], count)
+                        else:
+                            self.fail("Local sender did not finish its observation window")
+                        output, error = proc.communicate(timeout=1)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                self.assertEqual(proc.returncode, 0, error)
+                records = [json.loads(line) for line in output.splitlines()]
+                self.assertEqual([r["event"] for r in records], ["started", *["sample"] * seconds, "finished"])
+                started, *samples, finished = records
+                self.assertEqual((started["rate_kbps"], started["frame_bytes"], started["pcp"]), (rate, size, 0))
+                self.assertEqual(finished["reason"], "deadline")
+                self.assertEqual((finished["sent"], finished["bytes"]), (count, count * size))
+                self.assertEqual(sum(s["packets"] for s in samples), count)
+                window_ns = samples[-1]["bin_end_mono_ns"] - started["start_mono_ns"]
+                self.assertEqual(window_ns, seconds * 10**9)
+                mean_kbps = count * size * 8 * 10**6 / window_ns
+                self.assertLessEqual(abs(mean_kbps - rate), rate * 0.02)
+                print(f"AF_UNIX {rate} kbit/s: {mean_kbps:.3f} kbit/s in {seconds}s; "
+                      f"{count}/{count} ordered frames with VID 0 / PCP 0 / EtherType 0x88b5")

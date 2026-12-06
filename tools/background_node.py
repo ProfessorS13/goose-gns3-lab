@@ -58,25 +58,45 @@ def source_qdisc(project, node, action="status"):
     return json.loads(subprocess.check_output(command, input=program, timeout=20))
 
 
+def verified_binary(root: Path, artifact=None) -> tuple[bytes, str]:
+    """Read the background ELF and authenticate its bytes against the release receipt."""
+    receipt = json.loads((root / "tools" / "goose_bg_build.json").read_bytes())
+    path = artifact if artifact is not None else root / "runtime" / "goose-bg-source"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"Expected a regular background binary at {path}")
+    data = path.read_bytes()
+    actual = hashlib.sha256(data).hexdigest()
+    expected = receipt["elf_sha256"]
+    if actual != expected:
+        raise ValueError(f"Background binary SHA256 differs from release receipt: {actual} (expected {expected})")
+    return data, expected
+
+
 def ensure_binary(project, node):
-    """Stage the verified binary and restore the isolated source shaper after container recreation."""
+    """Stage the release ELF and restore the isolated source shaper after container recreation."""
+    root = Path(__file__).resolve().parents[1]
+    _, expected = verified_binary(root)
     cid = running_container(project, node)
-    source_qdisc(project, node, "ensure")
+
     def run(*cmd):
         return subprocess.check_output(cmd, text=True, timeout=15).strip()
-    path = Path(__file__).resolve().parents[1] / "runtime" / "goose-bg-source"
-    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+
     target = "/usr/local/bin/goose-bg-source"
-    if subprocess.run(["docker","exec",cid,"test","-x",target], timeout=15).returncode == 0:
-        if run("docker","exec",cid,"sha256sum",target).split()[0] == expected:
-            return target, expected
-    temp = target + "." + uuid4().hex
-    try:
-        run("docker","cp",str(path),cid+":"+temp)
-        if run("docker","exec",cid,"sha256sum",temp).split()[0] != expected:
-            raise ValueError("Staged background binary SHA256 differs")
-        run("docker","exec",cid,"chmod","0555",temp)
-        run("docker","exec",cid,"mv","-f",temp,target)
-    finally:
-        run("docker","exec",cid,"rm","-f",temp)
+    test = subprocess.run(["docker", "exec", cid, "test", "-x", target], timeout=15)
+    if test.returncode not in (0, 1):
+        test.check_returncode()
+    if test.returncode or run("docker", "exec", cid, "sha256sum", target).split()[0] != expected:
+        path = root / "runtime" / "goose-bg-source"
+        temp = target + "." + uuid4().hex
+        try:
+            run("docker", "cp", str(path), cid + ":" + temp)
+            if run("docker", "exec", cid, "sha256sum", temp).split()[0] != expected:
+                raise ValueError("Staged background binary SHA256 differs from release receipt")
+            run("docker", "exec", cid, "chmod", "0555", temp)
+            run("docker", "exec", cid, "mv", "-f", temp, target)
+            if run("docker", "exec", cid, "sha256sum", target).split()[0] != expected:
+                raise ValueError("Installed background binary SHA256 differs from release receipt")
+        finally:
+            run("docker", "exec", cid, "rm", "-f", temp)
+    source_qdisc(project, node, "ensure")
     return target, expected

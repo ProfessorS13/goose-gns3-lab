@@ -1,4 +1,4 @@
-.PHONY: test verify build check-image
+.PHONY: test verify build check-image install-background-binary
 IMAGE := goose-device:$(shell cat VERSION)
 test:
 	python3 -m unittest discover -s tests -v
@@ -13,6 +13,9 @@ runtime/goose-bg-source: tools/goose_bg_source.c
 	mkdir -p $(@D)
 	@set -e; temp=$$(mktemp "$(@D)/.bg-source.XXXXXX"); trap 'rm -f "$$temp"' EXIT; \
 	$(CC) -x c -std=c11 -O2 -Wall -Wextra -Werror -o "$$temp" - < "$<"; chmod 0555 "$$temp"; mv -f "$$temp" $@
+
+install-background-binary: runtime/goose-bg-source
+	python3 -B scripts/install_background_binary.py
 
 tools/closed-pair-copy: tools/nps_closed_pair_copy.c
 	@set -e; temp=$$(mktemp "$(@D)/.closed-pair-copy.XXXXXX"); trap 'rm -f "$$temp"' EXIT; \

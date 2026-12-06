@@ -409,8 +409,11 @@ def install_web_provisioning(user, gns3, image):
         run("install", "-m", "0440", path, "/etc/sudoers.d/gns3-goose-web")
 
 
-def install_services(args, web, image, project, bridge, switch, taps):
+def install_services(args, web, image, project, bridge, switch, taps, *, background=False):
     check_legacy_binding(project)
+    if background:
+        from install_background_binary import install
+        print(json.dumps(install(SOURCE, INSTALL)))
     for row in json.loads((SOURCE / "RELEASE_MANIFEST.json").read_text())["files"]:
         source, target = SOURCE / row["path"], INSTALL / row["path"]
         if source.resolve() != target.resolve():
@@ -516,8 +519,14 @@ def main():
         run("runuser", "-u", args.user, "--", "sudo", "-n", "dumpcap", "-D", capture=True)
         api(args.gns3, "version")
         home, web, _ = web_environment(args)
+        background = False
         if args.project:
             topology = bind_topology(args)
+            sys.path.insert(0, str(SOURCE / "tools"))
+            from background_node import PORTS, verified_binary
+            background = str(args.project) in PORTS
+            if background:
+                verified_binary(SOURCE)
         if args.check:
             print("DEPLOY_PREFLIGHT_OK")
             return
@@ -533,7 +542,7 @@ def main():
             symbols / "goose-plc.svg")
         if args.create:
             topology = create_topology(args, image)
-        install_services(args, web, image, *topology)
+        install_services(args, web, image, *topology, background=background)
         project = topology[0]
         print(f"GNS3_WEB={args.origin}/static/web-ui/server/1/project/{project}")
         print(f"GOOSE_METRICS={args.origin}/goose-lab/panel/{project}/metrics")

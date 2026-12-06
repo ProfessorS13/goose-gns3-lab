@@ -11,3 +11,4 @@ baselines/
 *.vdi
 *.qcow2
 /tools/closed-pair-copy
+/runtime/goose-bg-source

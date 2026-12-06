@@ -18,8 +18,8 @@
     },
     {
       "path": ".gitignore",
-      "bytes": 128,
-      "sha256": "2f1a45aadd979fcb494ff079792a6b3cbb7fec4b2944a07a3673052d8e284a94"
+      "bytes": 153,
+      "sha256": "83274bb8ad6a3a5310b86c2a5442984d9ab8ff1717e4f049db33a1a4dc292955"
     },
     {
       "path": "AGENTS.md",
@@ -38,8 +38,8 @@
     },
     {
       "path": "Makefile",
-      "bytes": 882,
-      "sha256": "d031a132f473f1ec4ffbc46b9422ee9cb76c6d8ee7355031e0c647ccdcb1a608"
+      "bytes": 1009,
+      "sha256": "78eb25ba9f35c716ef7df6b7b8eb3b0c377b415203f4e572903c1593cb5733cd"
     },
     {
       "path": "README.md",
@@ -488,8 +488,8 @@
     },
     {
       "path": "scripts/deploy_lab.py",
-      "bytes": 28829,
-      "sha256": "6bf902badcf577cffdd2f2a916134635338ae7e9ac75065a2c0e3943226c3f6a"
+      "bytes": 29261,
+      "sha256": "3550541cc493fba4bcd8ccebb324002ae91e2a1e7eeef7e405399d2c4c9b10f6"
     },
     {
       "path": "scripts/enable-gns3-tap-append.py",
@@ -535,6 +535,11 @@
       "path": "scripts/install-goose-autostart.sh",
       "bytes": 914,
       "sha256": "2e026e3c47ac6da4ccfc0034066168f51e4d9dee55a1fdb65719fdcdae0479d4"
+    },
+    {
+      "path": "scripts/install_background_binary.py",
+      "bytes": 3070,
+      "sha256": "0c72017f9da3d5d01cc32707de34be4eabb7d6f543d3bbf1e23c17593480aaab"
     },
     {
       "path": "scripts/install_gns3_web_assets.py",
@@ -702,6 +707,11 @@
       "sha256": "f0dccb0d7965664640a7f595e78a1352859b1af18c1c61169a495ec970915779"
     },
     {
+      "path": "tests/test_background_binary.py",
+      "bytes": 4316,
+      "sha256": "d400787676007c482f383d404ca6538ee054ebcd26f82b9babe46d79cec75320"
+    },
+    {
       "path": "tests/test_cloud_port_readback.py",
       "bytes": 2795,
       "sha256": "fab145ab44847713748690aae285d02b068d0c2ac208aefbe279d6956bbded14"
@@ -733,13 +743,18 @@
     },
     {
       "path": "tests/test_goose_bg_source.py",
-      "bytes": 8875,
-      "sha256": "24347e5449ba31dad14fa0b2393baa859e6ef45eeb176a0143c110d7374858db"
+      "bytes": 13286,
+      "sha256": "1b765d767efacedc13259b7198f8dddce6737535c2274779f3cb66c3e537b2e9"
     },
     {
       "path": "tests/test_goose_tt6.py",
       "bytes": 2930,
       "sha256": "7c8e7cad078856ea06792d91d4326ae9682ea0af3f6972ef32baa69cf223a51a"
+    },
+    {
+      "path": "tests/test_install_background_binary.py",
+      "bytes": 2853,
+      "sha256": "b4f126644fa1bcd8d521ce0b8b847ce33fa11b976f34bac423655e219505fb4a"
     },
     {
       "path": "tests/test_live_link.py",
@@ -838,8 +853,8 @@
     },
     {
       "path": "tools/background_node.py",
-      "bytes": 3691,
-      "sha256": "53c9910caa44fec64a0d86971bee3de5d4ec31475e9e41195e56685fc8aee720"
+      "bytes": 4735,
+      "sha256": "d88f0eef22b37ba10441c8392e074290ee03ca6b6e4333fadf3fc4689b265de3"
     },
     {
       "path": "tools/background_tbf.py",
@@ -910,6 +925,11 @@
       "path": "tools/gns3_web_ingress.py",
       "bytes": 5720,
       "sha256": "d240e6bb99cfa2892ebb6da3f0d5b794dc0ec49272401b3475e20f147c13d1ac"
+    },
+    {
+      "path": "tools/goose_bg_build.json",
+      "bytes": 302,
+      "sha256": "7f499c2bc966d66d26c3b1c5669bf5ed42582c86b9fbc865ba06f96d70e9c815"
     },
     {
       "path": "tools/goose_bg_source.c",
