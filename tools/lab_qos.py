@@ -4,13 +4,12 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import logging
-import os
 import re
 import subprocess
 
-from lab_ovs import TAP_NAME, as_set, decode, members, optional, ovs, read_bridge, rows
+from lab_ovs import TAP_NAME, as_set, bridge_lock, decode, members, optional, ovs, read_bridge, rows
 from live_link_probe import remote_run
-from ovs_profiles import CISCO, CISCO_FIELDS, validate_profile
+from ovs_profiles import CISCO, CISCO_FIELDS, nps_presets, validate_profile
 import ovs_tc
 
 
@@ -30,12 +29,34 @@ def owned(row, bridge):
     return ids.get("owner") == OWNER and ids.get("bridge") == bridge
 
 
-def flows(bridge):
-    result = [line.strip() for line in ofctl("dump-flows", bridge).splitlines() if "actions=" in line]
-    own = [line for line in result if line.startswith(f"cookie={COOKIE},")]
-    other = [line for line in result if line not in own
-             and not re.search(r"^cookie=0x0,.*\btable=0,.*\bpriority=0\s+actions=NORMAL$", line)]
+def flow_lines(bridge):
+    return [line for raw in ofctl("dump-flows", bridge).splitlines() if (line := raw.strip())
+            and not re.match(r"^(?:NXST_FLOW|OFPST_FLOW|OFPMP_FLOW) reply\b", line)]
+
+
+def normal_flow(line):
+    fields, sep, actions = line.partition(" actions=")
+    if not sep or actions.strip() != "NORMAL":
+        return False
+    fields = [token.partition("=") for token in re.split(r"[,\s]+", fields) if token]
+    allowed = {"cookie", "duration", "table", "priority", "n_packets", "n_bytes", "idle_age", "hard_age",
+               "idle_timeout", "hard_timeout"}
+    if any(not eq or key not in allowed for key, eq, _ in fields):
+        return False
+    values = {key: value for key, _, value in fields}
+    return (len(values) == len(fields) and values.get("cookie") == "0x0" and values.get("table") == "0"
+            and values.get("priority") == "0" and values.get("idle_timeout", "0") == "0"
+            and values.get("hard_timeout", "0") == "0")
+
+
+def classify_flows(lines):
+    own = [line for line in lines if line.startswith(f"cookie={COOKIE},")]
+    other = [line for line in lines if line not in own and not normal_flow(line)]
     return own, other
+
+
+def flows(bridge):
+    return classify_flows(flow_lines(bridge))
 
 
 @dataclass
@@ -44,6 +65,10 @@ class Snapshot:
     ports: dict
     policies: dict
     public: dict
+
+    def has_egress_policy(self, name):
+        row = self.ports[name]
+        return bool(optional(row["qos"]) or ovs_tc.TAG in row["external_ids"])
 
 
 def queue_options(config):
@@ -103,7 +128,10 @@ def read_qos(bridge, *, counters=False):
                 if (identifier := optional(row["qos"])) and owned(objects[identifier], bridge)}
     queue_ids = sorted({queue for qos in policies.values() for queue in qos["queues"].values()})
     queues = {row["_uuid"]: row for row in rows("Queue", ("_uuid", "other_config", "external_ids"), queue_ids)}
-    flow, other = flows(bridge)
+    rules = flow_lines(bridge)
+    flow, other = classify_flows(rules)
+    default_normal = sum(map(normal_flow, rules)) == 1
+    openflow_normal = default_normal and len(rules) == 1 and not info["controller"]
     mirror_ports = {optional(mirror["output_port"]) for mirror in topology.mirrors}
     eligible = sorted(name for name, port in ports.items() if TAP_NAME.fullmatch(name)
                       and len(members(port["interfaces"])) == 1 and port["_uuid"] not in mirror_ports)
@@ -120,6 +148,10 @@ def read_qos(bridge, *, counters=False):
             if item := ovs_tc.read_label(port):
                 tc_profiles[name] = item
                 configs[name] = dict(item["config"], goose_min_kbps=0)
+                if name not in eligible:
+                    issues.append(f"{name}. Профиль Linux ETS закреплён за недоступным TAP.")
+                if optional(port["qos"]):
+                    issues.append(f"{name}. На выходе одновременно заданы Linux ETS и OVSDB QoS.")
         except (KeyError, ValueError, TypeError) as error:
             issues.append(f"{name}. {error}")
     expected_flow = any(GOOSE_QUEUE in qos["queues"] for qos in policies.values())
@@ -129,7 +161,7 @@ def read_qos(bridge, *, counters=False):
     if not classifier_ok:
         issues.append("Классификатор GOOSE не соответствует профилю.")
     blocked = None
-    if info["controller"] or other:
+    if info["controller"] or other or not default_normal:
         blocked = "На мосту настроен внешний OpenFlow."
     elif any(not owned(row, bridge) for row in (*objects.values(), *queues.values())):
         blocked = "На мосту уже есть внешние настройки QoS или очередей."
@@ -142,12 +174,14 @@ def read_qos(bridge, *, counters=False):
                                   eligible, blocked], sort_keys=True).encode()).hexdigest()
     # Keep the original single-port view for older callers and archived experiments.
     public = {"config": next(iter(configs.values()), dict(OFF)), "port_configs": configs,
-              "profiles": [CISCO], "revision": revision, "ports": eligible, "blocked": blocked,
+              "profiles": [CISCO], "nps_presets": nps_presets(), "revision": revision, "ports": eligible, "blocked": blocked,
               "issues": issues, "classifier": expected_flow and classifier_ok, "queues": [],
-              "tc_ets_supported": not bool(info["controller"] or other)}
-    if counters and configs:
+              "tc_ets_supported": default_normal and not bool(info["controller"] or other), "tc_ets_schema": 2}
+    if counters:
         public["classifier_rules"] = flow
         public["port_status"] = {}
+        public["setting_sources"] = {name: {key: item[key] for key in ("buffer_source", "pcp_source")}
+                                     for name, item in tc_profiles.items()}
         for name in configs:
             if name in tc_profiles:
                 try:
@@ -155,12 +189,33 @@ def read_qos(bridge, *, counters=False):
                 except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
                     status = {"backend": ovs_tc.BACKEND, "verified": False, "queues": [],
                               "effective": {}, "drift": [str(error)]}
+                if tc_profiles[name]["config"].get("offload_profile") == "measurement" and not openflow_normal:
+                    status["drift"].append("openflow_normal")
+                    status["verified"] = False
                 if not status["verified"]:
                     issues.append(f"{name}. Linux ETS: {', '.join(status['drift'])}.")
             else:
-                status = port_counters(bridge, name, policies[name])
+                try:
+                    status = port_counters(bridge, name, policies[name])
+                except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                    status = {"backend": "ovsdb_linux_htb", "verified": False, "queues": [], "drift": [str(error)]}
+                if not status["verified"]:
+                    issues.append(f"{name}. OVSDB QoS: {', '.join(status['drift'])}.")
             public["port_status"][name] = status
-        public.update(next(iter(public["port_status"].values())))
+        # A connected TAP without a panel policy can still have a Linux qdisc.
+        # Preserve its observations without considering it a verified ETS profile.
+        for name in sorted(set(eligible) - configs.keys()):
+            status = {"backend": "unmanaged", "verified": False, "queues": [], "effective": {}}
+            try:
+                state = ovs_tc.read_state(name, tuple(ovs_tc.OFFLOAD_NAMES))
+                status.update(kernel=state, state_revision=ovs_tc.state_revision(state))
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                status["observation_error"] = str(error)
+            public["port_status"][name] = status
+        for name, status in public["port_status"].items():
+            status.update(ovs_qos=members(ports[name]["qos"]), openflow_normal=openflow_normal, openflow_rules=rules)
+        if configs:
+            public.update(next(iter(public["port_status"].values())))
     return Snapshot(info, ports, policies, public)
 
 
@@ -170,12 +225,61 @@ def port_counters(bridge, port, policy):
     for queue, size, packets, errors in re.findall(r"queue\s+(\d+):\s*bytes=(\d+|\?),\s*pkts=(\d+|\?),\s*errors=(\d+|\?)",
                                                    output):
         stats[int(queue)] = tuple(int(value) if value.isdigit() else None for value in (size, packets, errors))
-    return {
-        "queues": [{"id": queue, "class": "goose" if queue == GOOSE_QUEUE else "default",
-                    **dict(zip(("bytes", "packets", "errors"), stats.get(queue, (None,) * 3)))}
-                   for queue in sorted(policy["queues"])],
-        "linux_qdisc": json.loads(remote_run(["sudo", "-n", "tc", "-s", "-j", "qdisc", "show", "dev", port])),
-    }
+    queues = [{"id": queue, "class": "goose" if queue == GOOSE_QUEUE else "default",
+               **dict(zip(("bytes", "packets", "errors"), stats.get(queue, (None,) * 3)))}
+              for queue in sorted(policy["queues"])]
+    qdiscs = json.loads(remote_run(["sudo", "-n", "tc", "-s", "-j", "qdisc", "show", "dev", port]))
+    drift = []
+    if any(row["bytes"] is None or row["packets"] is None for row in queues):
+        drift.append("счётчики очередей недоступны")
+    if not any(row.get("root") and row["kind"] == "htb" for row in qdiscs):
+        drift.append("корневая очередь HTB отсутствует")
+    return {"backend": "ovsdb_linux_htb", "queues": queues, "linux_qdisc": qdiscs,
+            "verified": not drift, "drift": drift}
+
+
+def require_verified(public):
+    issues = [item for item in (public["blocked"], *public["issues"]) if item]
+    if issues:
+        raise ValueError(" ".join(issues))
+
+
+def restore_tc_policies(bridge, taps):
+    with bridge_lock(bridge):
+        current = read_qos(bridge)
+        profiles = [name for name in current.ports if name in taps
+                    and ovs_tc.TAG in current.ports[name]["external_ids"]]
+        for name in profiles:
+            row = current.ports[name]
+            if (name not in current.public["ports"] or not current.public["tc_ets_supported"] or optional(row["qos"])):
+                raise ValueError(f"{name}: не удалось восстановить Linux ETS, проверьте владельца порта и QoS.")
+            try:
+                saved = ovs_tc.read_label(row)
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"{name}: сохранённая политика Linux ETS недействительна.") from error
+            sources = {key: saved[key] for key in ("buffer_source", "pcp_source")}
+            change_qos_locked(bridge, saved["config"], current.public["revision"], port=name, preview=False,
+                              template_sources=sources)
+            current = read_qos(bridge)
+        if profiles:
+            require_verified(read_qos(bridge, counters=True).public)
+
+
+def apply_template_policies(bridge, policies, *, sources=None):
+    with bridge_lock(bridge):
+        current = read_qos(bridge)
+        target = dict(policies)
+        for name, config in sorted(policies.items()):
+            if config.get("backend") == ovs_tc.BACKEND:
+                body = ovs_tc.config_for({key: value for key, value in config.items() if key != "goose_min_kbps"})
+                target[name] = dict(body, goose_min_kbps=0)
+                change_qos_locked(bridge, body, current.public["revision"], port=name, preview=False,
+                                  template_sources=(sources or {}).get(name))
+                current = read_qos(bridge)
+        result = apply_port_policies(bridge, current, target)
+        require_verified(result)
+        if result["port_configs"] != target:
+            raise ValueError("QoS нового коммутатора отличается от шаблона.")
 
 
 def set_classifier(bridge, enabled):
@@ -217,20 +321,17 @@ def apply_settings(config, port, bridge, index):
     return values
 
 
-def change_qos(bridge, desired, revision, *, port=None, preview=False):
+def change_qos(bridge, desired, revision, *, port=None, preview=False, expected_state=None):
     # The inspector and CLI share a bridge lock on the VM.
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", bridge):
         raise ValueError("Некорректное имя моста OVS.")
     if preview:
-        return change_qos_locked(bridge, desired, revision, port=port, preview=True)
-    from fcntl import LOCK_EX, flock
-    fd = os.open(f"/tmp/goose-lab-qos-{bridge}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o660)
-    with os.fdopen(fd, "r+") as lock:
-        flock(lock, LOCK_EX)
-        return change_qos_locked(bridge, desired, revision, port=port, preview=False)
+        return change_qos_locked(bridge, desired, revision, port=port, preview=True, expected_state=expected_state)
+    with bridge_lock(bridge):
+        return change_qos_locked(bridge, desired, revision, port=port, preview=False, expected_state=expected_state)
 
 
-def change_qos_locked(bridge, desired, revision, *, port, preview):
+def change_qos_locked(bridge, desired, revision, *, port, preview, expected_state=None, template_sources=None):
     initial = read_qos(bridge)
     if revision != initial.public["revision"]:
         raise ValueError("Конфигурация QoS изменилась. Перечитайте состояние.")
@@ -239,10 +340,13 @@ def change_qos_locked(bridge, desired, revision, *, port, preview):
         if port not in eligible or desired.get("port") != port or not initial.public["tc_ets_supported"]:
             raise ValueError("Linux ETS требует собственный TAP и мост без внешнего OpenFlow.")
         policies = initial.policies
+        if optional(initial.ports[port]["qos"]) and (port not in policies or initial.public["blocked"]):
+            raise ValueError(f"{port}: внешний или неподтверждённый OVSDB QoS.")
         legacy_last = (port in policies and GOOSE_QUEUE in policies[port]["queues"] and
                        not any(GOOSE_QUEUE in value["queues"] for key, value in policies.items() if key != port))
-        return ovs_tc.apply(bridge, initial.ports[port], desired, preview=preview,
-                            remove_legacy_classifier=legacy_last, legacy_classifier=set_classifier)
+        return ovs_tc.apply(bridge, initial.ports[port], desired, preview=preview, expected_state=expected_state,
+                            remove_legacy_classifier=legacy_last, legacy_classifier=set_classifier,
+                            template_sources=template_sources)
     if initial.public["blocked"]:
         raise ValueError(initial.public["blocked"])
     eligible = initial.public["ports"]
@@ -308,7 +412,7 @@ def apply_port_policies(bridge, initial, target):
         if old_flow != new_flow:
             set_classifier(bridge, new_flow)
         result = read_qos(bridge, counters=True).public
-        port_status = [item for name, item in result.get("port_status", {}).items() if name not in protected]
+        port_status = [result["port_status"][name] for name in target if name not in protected]
         if (result["port_configs"] != (target | protected) or result["issues"] or result["blocked"]
                 or any(queue["bytes"] is None for item in port_status
                        for queue in item["queues"])

@@ -1,0 +1,13 @@
+[Unit]
+Description=Restore owned PRP TAPs before the GNS3 server opens a Cloud
+Requires=openvswitch-switch.service
+After=openvswitch-switch.service
+Before=gns3.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -EsB /opt/gns3-goose-redundancy/current/tools/restore_prp_network.py
+
+[Install]
+WantedBy=gns3.service

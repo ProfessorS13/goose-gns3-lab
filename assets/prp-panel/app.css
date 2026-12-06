@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light;
+  --ink: #182737;
+  --muted: #425568;
+  --line: #cad7e4;
+  --accent: #18589f;
+  --focus: #2177bf;
+  --paper: #fff;
+  --canvas: #f2f6fa;
+  font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--canvas); color: var(--ink); }
+[hidden] { display: none !important; }
+
+.page-header { background: #203748; color: #fff; }
+.header-content, main { width: min(1060px, calc(100% - 48px)); margin-inline: auto; }
+.header-content { min-height: 66px; display: flex; flex-wrap: wrap; gap: 6px 24px; align-items: center; justify-content: space-between; padding-block: 8px; }
+.project-name { font-size: 17px; font-weight: 650; letter-spacing: .01em; overflow-wrap: anywhere; }
+.page-header a { display: inline-flex; align-items: center; min-height: 44px; color: #fff; text-underline-offset: .25em; }
+
+main { padding-block: 34px 56px; }
+h1, h2, p { margin: 0; }
+h1 { margin-bottom: 22px; font-size: clamp(27px, 3.2vw, 36px); line-height: 1.15; }
+h2 { font-size: 21px; line-height: 1.25; }
+.muted { color: var(--muted); font-size: 14px; }
+.surface { margin-bottom: 18px; padding: 22px 25px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.section-heading { display: flex; gap: 12px 22px; flex-wrap: wrap; align-items: start; justify-content: space-between; }
+.section-heading p { margin-top: 5px; }
+
+fieldset { padding: 0; border: 0; min-inline-size: 0; margin: 20px 0 0; }
+legend { padding: 0; margin-bottom: 7px; font-weight: 600; }
+.profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 600px; gap: 7px; }
+.profile { display: flex; align-items: center; justify-content: flex-start; gap: 9px; min-height: 46px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 7px; font-weight: 600; cursor: pointer; }
+.profile input { width: 17px; height: 17px; margin: 0; accent-color: var(--accent); flex: none; }
+.profile:has(:checked) { border-color: var(--accent); background: #eaf3ff; color: #173f6f; }
+fieldset:disabled .profile { opacity: .72; cursor: default; }
+#profile-details { margin-top: 8px; }
+
+.form-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 18px; }
+.form-actions #run-status { flex: 1 1 270px; }
+button, .download {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 44px; padding: 8px 13px; border-radius: 7px;
+  background: #fff; border: 1px solid #aabdd0; color: var(--ink);
+  cursor: pointer; font: 600 14px/1.25 "Segoe UI", system-ui, sans-serif;
+  text-decoration: none;
+}
+button:hover:enabled, .download:hover { background: #eaf3ff; }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.primary:hover:enabled { background: #114982; }
+button:disabled { opacity: .6; cursor: default; }
+:is(button, a, input):focus-visible, .profile:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.page-header a:focus-visible { outline-color: #a6d6ff; }
+.error { margin-top: 12px; max-width: 75ch; color: #8e2126; overflow-wrap: anywhere; }
+
+.history-empty { padding: 12px 0 3px; }
+.table-scroll { overflow-x: auto; margin-top: 14px; }
+table { width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
+th, td { padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+th { color: var(--muted); font-size: 13px; font-weight: 650; }
+th:first-child, td:first-child { padding-left: 3px; }
+tbody tr:last-child td { border-bottom: 0; }
+.download { min-height: 38px; color: #164579; }
+.load-measured, .run-details { display: block; color: var(--muted); font-size: 12px; }
+.run-details { max-width: 32ch; overflow-wrap: anywhere; white-space: normal; }
+.result[data-status="passed"] { color: #1a6444; }
+.result[data-status="failed"] { color: #900f24; }
+
+@media (max-width: 600px) {
+  .header-content, main { width: calc(100% - 26px); }
+  main { padding-top: 25px; }
+  .surface { padding: 15px 15px; }
+  .profile { padding-inline: 7px; gap: 5px; font-size: 14px; }
+}
+@media (max-width: 365px) {
+  .profiles { grid-template-columns: 1fr; }
+}

@@ -11,6 +11,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <semaphore.h>
+#include <limits.h>
 #define LOG_PATH_CAP 4096
 #define LOG_QUEUE_CAPACITY 2048U
 static char experiment_id[65],device_id[65],run_id[96];
@@ -22,6 +24,10 @@ static bool console_color=false;
 static bool asynchronous;
 static pthread_t writer;
 static atomic_uint written, consumed;
+static sem_t records_ready;
+static atomic_bool notification_failed;
+_Static_assert(LOG_QUEUE_CAPACITY + 1U <= _POSIX_SEM_VALUE_MAX,
+               "one notification per queued record and one for shutdown must fit");
 
 typedef struct {
     char event[96], stream[65];
@@ -92,10 +98,12 @@ static bool token(const char *s,size_t capacity) {
         if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='.'||*p=='_'||*p=='-'))return false;
     return true;
 }
-const char *device_log_error(void){return atomic_load(&overflow)?"telemetry queue overflow; log incomplete":last_error;}
+const char *device_log_error(void){
+    if (atomic_load(&notification_failed)) return "telemetry notification failed";
+    return atomic_load(&overflow)?"telemetry queue overflow; log incomplete":last_error;}
 const char *device_log_run(void){return ready?run_id:"uninitialized";}
 const char *device_log_path(void){return ready?file_path:"";}
-bool device_log_ok(void){return ready&&atomic_load(&healthy)&&!atomic_load(&overflow);}
+bool device_log_ok(void){return ready&&atomic_load(&healthy)&&!atomic_load(&overflow)&&!atomic_load(&notification_failed);}
 bool device_log_set_directory(const char *value) {
     if(ever_initialized){snprintf(last_error,sizeof(last_error),"logging already initialized");return false;}
     if(!value||value[0]!='/'||strlen(value)>=sizeof(directory)){snprintf(last_error,sizeof(last_error),"log directory must be an absolute Linux path shorter than 4096 bytes");return false;}
@@ -174,7 +182,9 @@ static void write_record(const char *event,const char *stream,uint64_t now,int64
 
 static void write_dataset(const LogRecord *record)
 {
-    char detail[2048] = "{";
+    /* Each value fits 18 characters (quoted UTC time), plus a comma. */
+    char detail[DEVICE_MAX_SIGNALS * 19 + 2] = "{";
+    _Static_assert(sizeof(detail) <= 4096, "dataset text must fit write_record");
     size_t offset = 1;
     for (size_t i = 0; i < record->dataset->signal_count; i++) {
         if (i) detail[offset++] = ',';
@@ -184,6 +194,13 @@ static void write_dataset(const LogRecord *record)
             case SIGNAL_BOOLEAN: length = snprintf(detail + offset, sizeof(detail) - offset, "%s", value.boolean ? "true" : "false"); break;
             case SIGNAL_INT32: length = snprintf(detail + offset, sizeof(detail) - offset, "%d", value.integer); break;
             case SIGNAL_FLOAT32: length = snprintf(detail + offset, sizeof(detail) - offset, "%.9g", value.real); break;
+            case SIGNAL_QUALITY: length = snprintf(detail + offset, sizeof(detail) - offset, "%u", (unsigned)value.quality); break;
+            case SIGNAL_UTC_TIME: {
+                char stamp[17];
+                signal_format_utc(value.utc_time, stamp);
+                length = snprintf(detail + offset, sizeof(detail) - offset, "\"%s\"", stamp);
+                break;
+            }
         }
         if (length < 0 || (size_t)length >= sizeof(detail) - offset - 1) {
             errno = EOVERFLOW;
@@ -204,18 +221,25 @@ static void *drain_records(void *unused)
     unsigned read = 0;
     for (;;) {
         bool stop = atomic_load_explicit(&stopping, memory_order_acquire);
-        unsigned end = atomic_load_explicit(&written, memory_order_acquire);
-        while (read != end) {
-            const LogRecord *record = &records[read % LOG_QUEUE_CAPACITY];
-            if (record->dataset) write_dataset(record);
-            else write_record(record->event, record->stream[0] ? record->stream : NULL,
-                              record->now, record->epoch, record->sequence, record->st, record->sq,
-                              record->detail.text);
-            atomic_store_explicit(&consumed, ++read, memory_order_release);
+        if (!stop) {
+            while (sem_wait(&records_ready) < 0) {
+                if (errno == EINTR) continue;
+                io_failure("wait for telemetry");
+                return NULL;
+            }
+            stop = atomic_load_explicit(&stopping, memory_order_acquire);
         }
-        if (stop) return NULL;
-        const struct timespec pause = {.tv_nsec = 1000000};
-        nanosleep(&pause, NULL);
+        unsigned end = atomic_load_explicit(&written, memory_order_acquire);
+        if (read == end) {
+            if (stop) return NULL;
+            continue;
+        }
+        const LogRecord *record = &records[read % LOG_QUEUE_CAPACITY];
+        if (record->dataset) write_dataset(record);
+        else write_record(record->event, record->stream[0] ? record->stream : NULL,
+                          record->now, record->epoch, record->sequence, record->st, record->sq,
+                          record->detail.text);
+        atomic_store_explicit(&consumed, ++read, memory_order_release);
     }
 }
 
@@ -224,7 +248,8 @@ bool device_log_start_async(void)
     if (asynchronous) return true;
     if (!device_log_ok()) return false;
     if (!atomic_is_lock_free(&written) || !atomic_is_lock_free(&consumed) ||
-        !atomic_is_lock_free(&overflow) || !atomic_is_lock_free(&healthy)) {
+        !atomic_is_lock_free(&overflow) || !atomic_is_lock_free(&healthy) ||
+        !atomic_is_lock_free(&notification_failed)) {
         snprintf(last_error, sizeof(last_error), "telemetry atomics are not lock-free");
         return false;
     }
@@ -233,8 +258,14 @@ bool device_log_start_async(void)
     atomic_store(&written, 0);
     atomic_store(&consumed, 0);
     atomic_store(&stopping, false);
+    atomic_store(&notification_failed, false);
+    if (sem_init(&records_ready, 0, 0) < 0) return fail("init telemetry notification");
     int error = pthread_create(&writer, NULL, drain_records, NULL);
-    if (error) { errno = error; return fail("start telemetry writer"); }
+    if (error) {
+        sem_destroy(&records_ready);
+        errno = error;
+        return fail("start telemetry writer");
+    }
     asynchronous = true;
     return true;
 }
@@ -243,7 +274,13 @@ void device_log_stop_async(void)
 {
     if (!asynchronous) return;
     atomic_store_explicit(&stopping, true, memory_order_release);
+    /* The only producer has stopped. Its record tokens precede this final wake. */
+    if (sem_post(&records_ready) < 0) {
+        io_failure("signal telemetry shutdown");
+        pthread_cancel(writer);
+    }
     pthread_join(writer, NULL);
+    if (sem_destroy(&records_ready) < 0) io_failure("destroy telemetry notification");
     asynchronous = false;
 }
 
@@ -271,6 +308,9 @@ static void commit_record(void)
 {
     unsigned index = atomic_load_explicit(&written, memory_order_relaxed);
     atomic_store_explicit(&written, index + 1, memory_order_release);
+    /* sem_post never waits for the writer. Each consumed token drains one slot. */
+    if (asynchronous && sem_post(&records_ready) < 0)
+        atomic_store_explicit(&notification_failed, true, memory_order_release);
 }
 
 void device_log_event(const char *event,const char *stream,uint64_t now,int64_t epoch,bool sequence,uint32_t st,uint32_t sq,const char *detail)

@@ -10,3 +10,4 @@ baselines/
 *.gns3project
 *.vdi
 *.qcow2
+/tools/closed-pair-copy

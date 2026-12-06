@@ -14,12 +14,15 @@ from tkinter import filedialog, ttk
 
 from lab_devices import write_json
 from scenario_delivery import compare_reports, from_archive, offset, supported
+from offline_review import asdr_text
 
 
 QUALITY = {"capture_counters": "Потери захвата или ошибки декодирования",
            "receiver_without_source": "Кадры подписчика без пары на входе",
            "receiver_ambiguous": "Неоднозначное сопоставление",
            "negative_timestamp_matches": "Нарушен порядок меток времени"}
+EGRESS_STATUS = {"no_egress_limit": "Выходной лимит не задан", "limit_unverified": "Лимит не подтверждён",
+                 "counters_unavailable": "Нет счётчиков TAP", "discontinuous": "Разрыв счётчиков TAP"}
 
 
 def find_tshark():
@@ -71,9 +74,9 @@ def capture_report(path):
 
 
 def analyze_input(path, interval=None):
-    if path.suffix.lower() in CAPTURE_SUFFIXES:
+    if not path.is_dir() and path.suffix.lower() in CAPTURE_SUFFIXES:
         if interval is not None:
-            raise ValueError("Интервал задаётся для ZIP с границами захвата.")
+            raise ValueError("Интервал задаётся для записанного прогона с границами захвата.")
         return capture_report(path)
     find_tshark()
     report = from_archive(path, offsets_ns=interval)
@@ -94,8 +97,18 @@ def display(value, *, signed=False):
 
 def pair_reason(row):
     net = row.get("tap_delivery") or {}
-    return (row.get("reason") or ". ".join(QUALITY.get(code, code) for code in net.get("quality_reasons", ()))
-            or ("Данные пригодны" if supported(row) else "Нет кадров с полным окном ожидания"))
+    reason = row.get("reason") or ". ".join(QUALITY.get(code, code) for code in net.get("quality_reasons", ()))
+    notes = {"receiver_incomplete_source_coverage": "Неполное покрытие источника",
+             "receiver_possible_pre_capture": "Возможен хвост очереди до захвата"}
+    reasons = ([reason] if reason else []) + [f"{notes.get(key, key)} ({net[key]})"
+                                              for key in net.get("quality_notes", ())]
+    if row.get("window", {}).get("partial_coverage"):
+        reasons.insert(0, "Неполное окно TX")
+    return " · ".join(reasons) or ("Данные пригодны" if supported(row) else "Нет кадров с полным окном ожидания")
+
+
+def egress_for(report, row):
+    return (report.get("link_utilization") or {}).get(row["target_tap"]) or row.get("egress") or {}
 
 
 class ScenarioAnalyzer(tk.Tk):
@@ -138,9 +151,10 @@ class ScenarioAnalyzer(tk.Tk):
         buttons.pack(fill="x", pady=(12, 6))
         self.open_button = ttk.Button(buttons, text="Открыть ZIP / PCAP", style="Primary.TButton",
                                      command=lambda: self.choose(False))
-        self.compare_button = ttk.Button(buttons, text="Сравнить с ZIP", command=lambda: self.choose(True))
+        self.folder_button = ttk.Button(buttons, text="Открыть папку", command=self.choose_folder)
+        self.compare_button = ttk.Button(buttons, text="Сравнить с прогоном", command=lambda: self.choose(True))
         self.export_button = ttk.Button(buttons, text="Сохранить JSON", command=self.export)
-        for button in (self.open_button, self.compare_button, self.export_button):
+        for button in (self.open_button, self.folder_button, self.compare_button, self.export_button):
             button.pack(side="left", padx=(0, 8))
         interval = ttk.Frame(layout)
         interval.pack(fill="x", pady=(2, 4))
@@ -150,20 +164,24 @@ class ScenarioAnalyzer(tk.Tk):
             ttk.Entry(interval, textvariable=variable, width=12).pack(side="left", padx=(0, 10))
         self.apply_interval = ttk.Button(interval, text="Применить интервал", command=self.recalculate)
         self.apply_interval.pack(side="left", padx=(0, 10))
-        ttk.Label(interval, text="Пустые границы — весь захват").pack(side="left")
-        self.status = tk.StringVar(value="Откройте архив испытания GOOSE Lab или файл захвата.")
+        ttk.Label(interval, text="Пустые границы — весь прогон").pack(side="left")
+        self.status = tk.StringVar(value="Откройте папку прогона, архив ZIP или файл захвата.")
         status = ttk.Label(layout, textvariable=self.status, justify="left")
         status.pack(fill="x", pady=(4, 10))
         self.tabs = ttk.Notebook(layout)
         self.tabs.pack(expand=True, fill="both")
         self.metrics, self.metric_tab = self.table("Метрики", (
-            ("Поток", 168), ("Издатель → подписчик", 185), ("В срок", 130),
+            ("Поток", 168), ("Издатель → подписчик", 185), ("Кадры ≤ 100 мс", 156),
+            ("К концу наблюдения RX", 177), ("Весь TX TAP, % от лимита", 186),
             ("Задержка p50 / p95 / p99, мкс", 215), ("Джиттер p95, мкс", 145), ("Приём ПО", 130),
             ("Качество", 235)))
+        self.asdr, self.asdr_tab = self.table("Доставка всем (ASDR)", (
+            ("Издатель / поток", 240), ("DataSet", 260), ("Подписчики", 180),
+            ("Кадры ≤ 100 мс", 360), ("Состояния ≤ 3 мс", 360)))
         self.comparison, self.compare_tab = self.table("Сравнение", (
             ("Поток", 168), ("Издатель → подписчик", 185), ("p50 базовый → повтор, мкс", 205),
             ("Δ p50, мкс", 95), ("Δ p95, мкс", 95), ("Δ джиттер p95, мкс", 138),
-            ("Δ доставка, п. п.", 115), ("Кадров / основания", 180)))
+            ("Δ доли за ≤ 100 мс, п. п.", 170), ("Кадров / основания", 180)))
         self.wire, self.wire_tab = self.table("Захват", (
             ("Интерфейс", 140), ("MAC источника", 145), ("APPID", 82), ("GoCB", 215),
             ("DataSet", 220), ("Кадров", 85), ("Байт", 102), ("Размах времени, мс", 150)))
@@ -200,18 +218,24 @@ class ScenarioAnalyzer(tk.Tk):
 
     def controls(self):
         self.open_button.configure(state="disabled" if self.busy else "normal")
+        self.folder_button.configure(state="disabled" if self.busy else "normal")
         state = "normal" if self.reference is not None and not self.busy else "disabled"
         self.compare_button.configure(state=state if self.reference and "pairs" in self.reference else "disabled")
         self.export_button.configure(state=state)
         self.apply_interval.configure(state=state if self.reference and "pairs" in self.reference else "disabled")
 
     def choose(self, comparison):
-        kinds = [("Архивы GOOSE Lab", "*.zip")]
+        kinds = [("Прогоны GOOSE Lab", "*.zip run.json")]
         if not comparison:
             kinds.insert(0, ("Архивы и захваты", "*.zip *.pcap *.pcapng *.cap"))
         selected = filedialog.askopenfilename(parent=self, title="Открыть данные опыта", filetypes=kinds)
         if selected:
             self.load(Path(selected), comparison)
+
+    def choose_folder(self):
+        selected = filedialog.askdirectory(parent=self, title="Открыть папку прогона", mustexist=True)
+        if selected:
+            self.load(Path(selected))
 
     def recalculate(self):
         self.load(self.input_path, update_interval=True)
@@ -225,7 +249,7 @@ class ScenarioAnalyzer(tk.Tk):
         except ValueError as error:
             self.status.set(str(error))
             return
-        if path.suffix.lower() in CAPTURE_SUFFIXES:
+        if not path.is_dir() and path.suffix.lower() in CAPTURE_SUFFIXES:
             interval = None
         self.busy = True
         self.controls()
@@ -283,14 +307,29 @@ class ScenarioAnalyzer(tk.Tk):
         for index, row in enumerate(self.reference.get("pairs", [])):
             net = supported(row)
             app = row.get("application") or {}
-            delivery = f"{net['observed']}/{net['eligible']} · {display(net['delivery_ratio'] * 100)} %" if net else "—"
+            delivery = observed = "—"
+            if net:
+                delivery = f"{net['observed']}/{net['eligible']} · {display(net['delivery_ratio'] * 100)} %"
+                if (ratio := net.get("delivery_observed_ratio")) is not None:
+                    observed = f"{net['observed'] + net['receiver_after_deadline']}/{net['eligible']} · {display(ratio * 100)} %"
+            egress = egress_for(self.reference, row)
+            state = egress.get("status", "counters_unavailable")
+            utilization = (f"{display(egress['utilization_pct'])} %" if state == "available" and egress.get("utilization_pct") is not None
+                           else EGRESS_STATUS.get(state, "Нет данных"))
             delay = " / ".join(display(net["delay"][key]) for key in ("p50_us", "p95_us", "p99_us")) if net else "—"
             jitter = display(net["jitter_abs"]["p95_us"]) if net else "—"
-            values = (flow_name(row), f"{row['publisher']} → {row['subscriber']}", delivery, delay, jitter,
+            values = (flow_name(row), f"{row['publisher']} → {row['subscriber']}", delivery, observed, utilization, delay, jitter,
                       str(app["confirmed"]) + " подтверждено" if app.get("status") == "available" else "—", pair_reason(row))
             item = self.metrics.insert("", "end", values=values, tags=("alternate",) if index % 2 else ())
             self.metric_rows[item] = row
         self.show_pair()
+        self.asdr.delete(*self.asdr.get_children())
+        for index, row in enumerate((self.reference.get("asdr") or {}).get("publications", ())):
+            stream = flow_name(row) if row.get("epoch") is not None else row["stream"]
+            self.asdr.insert("", "end", values=(f"{row['publisher']} · {stream}",
+                             row.get("dataset_ref") or "—", ", ".join(row.get("expected_subscribers") or []) or "—",
+                             asdr_text(row.get("frame")), asdr_text(row.get("state"))),
+                             tags=("alternate",) if index % 2 else ())
 
     def render_comparison(self):
         self.comparison.delete(*self.comparison.get_children())
@@ -305,21 +344,50 @@ class ScenarioAnalyzer(tk.Tk):
             self.comparison.insert("", "end", values=values, tags=("alternate",) if index % 2 else ())
 
     def show_pair(self, _event=None):
+        labels = {"passed": "в срок", "failed": "нарушено", "unverified": "не подтверждено",
+                  "not_applicable": "неприменимо"}
+        checks = (self.reference or {}).get("mandatory_checks")
         selected = self.metrics.selection()
         if not selected or selected[0] not in self.metric_rows:
-            self.note.set(f"Срок между TAP — {self.reference['network_wait_ms']} мс. Задержка включает опоздавшие кадры."
-                          if self.reference and "pairs" in self.reference else "")
+            self.note.set(" · ".join(f"{title} {labels[checks[key]['status']]}"
+                                     for key, title in (("schedule", "Расписание 1 мс"), ("tap", "TAP 100 мс"),
+                                                        ("tt6", "TT6 3 мс"))) if checks else "")
             return
         row = self.metric_rows[selected[0]]
         net = supported(row)
         app = row.get("application") or {}
         text = f"{row['source_tap']} → {row['target_tap']}"
+        if checks:
+            text += f" · Расписание 1 мс за весь прогон {labels[checks['schedule']['status']]}"
+            for key, label in (("tap", "TAP 100 мс"), ("tt6", "TT6 3 мс")):
+                match = next((p for p in checks[key]["pairs"] if p["id"] == row["id"]), None)
+                if match:
+                    text += f" · {label} {labels[match['status']]}"
         if net:
             text += f" · Задержка n={net['delay']['samples']} · Джиттер n={net['jitter_abs']['samples']}"
-            if net.get("receiver_after_deadline"):
-                text += f" · Доставлено поздно {net['receiver_after_deadline']}"
-            if net.get("receiver_unseen"):
-                text += f" · Приём не зафиксирован {net['receiver_unseen']}"
+            text += (f" · Доставлено поздно {net['receiver_after_deadline']}/{net['eligible']}"
+                     f" · Без RX {net['receiver_unseen']}/{net['eligible']}")
+            if (minimum := net.get("rx_followup_min_ms")) is not None:
+                text += f" · Мин. наблюдение RX {display(minimum)} мс"
+            if net.get("receiver_observed_after_t2"):
+                text += (f" · После t2 в срок {net['receiver_on_time_after_t2']}"
+                         f" · Поздно после t2 {net['receiver_late_after_t2']}")
+            if net.get("excluded_at_edges"):
+                text += f" · Вне когорты на границах {net['excluded_at_edges']}"
+        metric = egress_for(self.reference, row)
+        counter_window = metric.get("window") or {}
+        details = []
+        if metric.get("tx_bps") is not None:
+            details.append(f"весь TX {display(metric['tx_bps']/1000)} кбит/с")
+        if metric.get("rx_bps") is not None:
+            details.append(f"весь RX {display(metric['rx_bps']/1000)} кбит/с")
+        if metric.get("limit_bps") is not None:
+            details.append(f"лимит {display(metric['limit_bps']/1000)} кбит/с")
+        if counter_window.get("duration_s") is not None:
+            scope = " активной фазы" if metric.get("counter_scope") == "active" else ""
+            details.append(f"интервал счётчиков TAP{scope} {display(counter_window['duration_s'])} с")
+        if details:
+            text += " · " + ", ".join(details)
         if app.get("reason"):
             text += f" · Приём ПО: {app['reason']}"
         self.note.set(text)
@@ -330,6 +398,8 @@ class ScenarioAnalyzer(tk.Tk):
             self.note.set("Кадры сгруппированы по интерфейсу, MAC, APPID, GoCB и DataSet. Для расчёта доставки и задержки откройте ZIP испытания.")
         elif tab == str(self.metric_tab):
             self.show_pair()
+        elif tab == str(self.asdr_tab):
+            self.note.set("Кадр или состояние засчитывается в срок, когда предел выполнен у всех ожидаемых подписчиков.")
         else:
             self.note.set("Δ = повтор минус базовый прогон. Сравниваются одинаковые пары и точки захвата."
                           if self.candidate else "Выберите второй ZIP через «Сравнить с ZIP».")

@@ -1,0 +1,15 @@
+[Unit]
+Description=GOOSE Lab %i scenario worker for GNS3 Web
+After=gns3.service docker.service
+Requires=gns3.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=gns3
+ExecStart=/usr/bin/python3 -EsB /opt/gns3-goose-redundancy/current/tools/serve_redundancy_profile.py %i
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>goose-prp-dev · Прогоны PRP</title>
+  <link rel="stylesheet" href="./app.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="header-content">
+      <span class="project-name" id="project-name">goose-prp-dev</span>
+      <a id="project-link" hidden target="_blank" rel="noopener">Открыть схему в GNS3</a>
+    </div>
+  </header>
+  <main>
+    <h1>Прогоны PRP</h1>
+    <section class="surface" aria-labelledby="run-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="run-title">Запуск сценария</h2>
+          <p class="muted" id="scenario-details">15 шагов в пяти фазах. После последнего шага 30 с работы и 5 с дозаписи.</p>
+        </div>
+        <a class="download" href="./api/prp/scenario" download="scenario.json">Скачать сценарий</a>
+      </div>
+      <form id="start-form">
+        <fieldset id="load-options" disabled>
+          <legend>Фоновая нагрузка</legend>
+          <div class="profiles">
+            <label class="profile"><input type="radio" name="mode" value="none" checked><span>Без фона</span></label>
+            <label class="profile"><input type="radio" name="mode" value="a"><span>LAN A</span></label>
+            <label class="profile"><input type="radio" name="mode" value="ab"><span>LAN A+B</span></label>
+          </div>
+          <p class="muted" id="profile-details">Фон выключен на обеих LAN.</p>
+        </fieldset>
+        <div class="form-actions">
+          <button id="start" type="submit" class="primary" disabled>Запустить</button>
+          <button id="stop" type="button" hidden>Остановить</button>
+          <p class="muted" id="run-status" role="status" aria-live="polite">Получаем состояние стенда.</p>
+        </div>
+        <p class="error" id="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <section class="surface" aria-labelledby="history-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="history-title">История</h2>
+          <p class="muted">1 мс — расписание КЦ. 100 мс — кадр у всех УСО. TT6 — новое состояние у всех УСО за 3 мс.</p>
+        </div>
+        <button id="refresh" class="refresh" type="button">Обновить</button>
+      </div>
+      <p id="history-empty" class="muted history-empty">Получаем список прогонов.</p>
+      <div id="history-table" class="table-scroll" hidden>
+        <table>
+          <thead><tr>
+            <th scope="col">Начало</th><th scope="col">Нагрузка</th><th scope="col">Состояние</th>
+            <th scope="col">≤1 мс</th><th scope="col">≤100 мс</th><th scope="col">TT6 ≤3 мс</th><th scope="col">Архив</th>
+          </tr></thead>
+          <tbody id="history-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

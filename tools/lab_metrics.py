@@ -171,16 +171,17 @@ class TapHistory:
         self.previous = None
         self.latest = None
 
-    def add(self, now, interface=None, stats=None):
+    def add(self, now, interface=None, stats=None, limit_bps=None):
         if interface is None:
             if self.previous is not None:
                 self.points.append({"at": now})
                 self.previous = None
             self.latest = None
             return
-        point = {"at": now}
+        egress = {"status": "unavailable", "limit_bps": limit_bps, "tx_bps": None, "utilization_pct": None}
+        point = {"at": now, "egress": egress}
         if self.previous:
-            before, previous_interface, previous_stats = self.previous
+            before, previous_interface, previous_stats, previous_limit = self.previous
             elapsed = now - before
             if interface == previous_interface and 0 < elapsed <= 6:
                 point["interval_s"] = elapsed
@@ -194,7 +195,11 @@ class TapHistory:
                                      else delta / elapsed if metric == "packets" and delta is not None
                                      else delta)
                     point[metric] = rates
-        self.previous = (now, interface, stats)
+                if point["speed"][1] is not None:
+                    egress["tx_bps"] = point["speed"][1] * 1000
+                    if limit_bps is not None and limit_bps > 0 and limit_bps == previous_limit:
+                        egress.update(status="available", utilization_pct=100 * egress["tx_bps"] / limit_bps)
+        self.previous = (now, interface, stats, limit_bps)
         self.points.append(point)
         self.latest = point
 
@@ -202,3 +207,41 @@ class TapHistory:
         while self.points and self.points[0]["at"] < now - self.window:
             self.points.popleft()
         return list(self.points)
+
+
+class PortLoadWindow:
+    """TX L1 occupancy from interface deltas, with monotonic nanosecond endpoints."""
+    period_ns = 100_000_000
+
+    def __init__(self):
+        self.samples = deque(maxlen=32)
+        self.first = None
+
+    def add(self, at, ifindex, octets, packets):
+        sample = (at, ifindex, octets, packets)
+        if self.samples:
+            prev, identity, prev_bytes, prev_packets = self.samples[-1]
+            if (identity != ifindex or not 0 < at - prev <= 3*self.period_ns//2
+                    or octets < prev_bytes or packets < prev_packets):
+                self.samples.clear()
+        if not self.samples:
+            self.first = sample
+        self.samples.append(sample)
+
+    def rates(self):
+        if len(self.samples) < 2:
+            return {}
+        end, _, octets, packets = self.samples[-1]
+
+        def interval(start):
+            elapsed = end - start[0]
+            size, count = octets - start[2], packets - start[3]
+            return {"interval_ns": elapsed, "tx_bytes": size, "tx_packets": count,
+                    "bps": (size + 24 * count) * 8_000_000_000 / elapsed}
+
+        result = {"mean": interval(self.first), "sampled_ns": end}
+        for key, width in (("100ms", self.period_ns), ("1s", 10*self.period_ns)):
+            start = min(self.samples, key=lambda row: abs(end - width - row[0]))
+            if abs(end - width - start[0]) <= self.period_ns//2:
+                result[key] = interval(start)
+        return result

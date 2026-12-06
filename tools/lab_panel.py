@@ -1,6 +1,7 @@
 """Serve selection details and saved drafts for the GNS3 Web lab panel."""
 import argparse
 from collections import OrderedDict
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,22 +24,29 @@ from urllib.request import urlopen
 from uuid import UUID, uuid4
 from zipfile import BadZipFile
 
+import background_node as bg
 from capture_goose_taps import GOOSE_FILTER
-from config_core import canonical_bytes, validate
+from config_core import canonical_bytes, project_hash, validate
+from lab_catalog import project_catalog, project_topology, redundancy_projects
+from gns3_redundancy_web import serve_redundancy
 from generate_dataset import generate as generate_dataset, generate_batch
 from gns3_autostart import DEVICE_BINARY, has_runtime, interface_flags, launch_runtime, stop_managed_runtime
 from lab_delivery import Attachment, DeliveryWindows, expected_pairs, stream_signature
 from lab_devices import DEVICE_CONF, DEVICE_NAME, device_lock, enroll_native_devices, read_devices, reserve_device, write_json
 from lab_history import History, ScenarioHistory
-from lab_qos import apply_port_policies, change_qos, cleanup as cleanup_qos, read_qos
+from lab_qos import (apply_template_policies, change_qos_locked, cleanup as cleanup_qos, read_qos, require_verified,
+                     restore_tc_policies)
 from lab_metrics import MetricHistory, TapHistory
-from lab_ovs import (TAP_NAME, apply_bridge, ensure_tap, members, mirror_directions, ovs, read_bridge,
+from nps_cascade_transit import ENDS as NPS_TRANSIT, direct_link, registry_ports, restore_configured, visual_ports
+from lab_ovs import (TAP_NAME, apply_bridge, bridge_lock, ensure_tap, members, mirror_directions, ovs, read_bridge,
                      remove_tap, rows, validate_config as validate_ovs)
 from live_link import drawing_request
 from live_link_probe import ACTIVE_RUN_CODE, discover_container, remote_run, sample
-from live_monitor import Display, READ_STATES, read_recent_subscriptions, update_data
+from live_monitor import Display, subscription_snapshot, tal_status, update_data
 from offline_review import SavedReview
 from ovs_templates import read_template, remap_mirror, template_ports
+import project_qos
+import stand_console
 from reconcile_goose_capture import clock_snapshot
 from run_scenario import load_scenario, scenario_script, script_document, validate_values
 from scenario_lifecycle import ScenarioRuns, TERMINAL
@@ -47,6 +55,30 @@ from timed_scenario import DEFAULT_DEADLINES_US, runtime_config, validate_deadli
 
 
 TEMPLATE_LOCK = Lock()
+
+
+def tap_readings():
+    before = time.monotonic()
+    raw = remote_run(["ip", "-j", "-s", "link", "show"])
+    sampled_at = (before + time.monotonic()) / 2
+    interfaces = {row["ifname"]: row for row in json.loads(raw)
+                  if row.get("master") == "ovs-system" and "UP" in row.get("flags", ())}
+    limits = {}
+    if interfaces:
+        try:
+            result = subprocess.run(["tc", "-j", "-d", "class", "show"], capture_output=True,
+                                    check=True, text=True, timeout=1)
+            for row in json.loads(result.stdout):
+                name = row.get("dev")
+                if name not in interfaces or row.get("class") != "htb" or row.get("root") is not True:
+                    continue
+                rate, ceil = row.get("rate"), row.get("ceil")
+                valid = (name not in limits and row.get("handle") == "1:1" and
+                         type(rate) is int and type(ceil) is int and rate == ceil and rate > 0)
+                limits[name] = 8 * rate if valid else None
+        except (AttributeError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+            limits.clear()
+    return sampled_at, interfaces, limits
 
 
 class ScenarioConflict(ValueError):
@@ -125,6 +157,73 @@ class WireDatasets:
                     for (go_id, dataset), expiry in self.frames.get(tap, {}).items() if expiry > now]
 
 
+def project_stream_profile(root, configs):
+    """Prefer the source model identified by the registered runtime documents."""
+    sources = {}
+    published = []
+    referenced = []
+    for config in configs:
+        key = (config["project_id"], config["source_project_sha256"])
+        sources[key] = sources.get(key, 0) + 1
+        published.extend(config["publications"])
+        referenced.extend((*config["publications"], *config["subscriptions"]))
+
+    candidates = []
+    for path in sorted((root / "configs").glob("project*.json")):
+        try:
+            model = json.loads(path.read_bytes())
+            identity = (model["project_id"], project_hash(model))
+            if identity in sources and model["streams"]:
+                candidates.append((sources[identity], path.name, model["streams"][0], identity[1]))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if candidates:
+        _, filename, template, digest = min(candidates, key=lambda match: (-match[0], match[1]))
+        source = {"kind": "project-config", "name": filename, "sha256": digest}
+    elif published:
+        # A project may have been imported without its source document.
+        template = min(published, key=lambda stream: (stream["publisher"], stream["stream_id"]))
+        source = {"kind": "project-publication", "name": template["publisher"]}
+    else:
+        return None
+
+    source["stream_id"] = template["stream_id"]
+    goose = template["goose"]
+    return {
+        "source": source, "template": template,
+        "address_pool": {
+            "appid_first": goose["appid"], "appid_last": 65535, "mac_prefix": "01:0c:cd:01:00:",
+            "mac_first": int(goose["destination_mac"][-2:], 16), "mac_last": 255, "step": 1,
+        },
+        "occupied": {
+            "appids": sorted({s["goose"]["appid"] for s in referenced}),
+            "macs": sorted({s["goose"]["destination_mac"].lower() for s in referenced}),
+            "stream_ids": sorted({s["stream_id"] for s in referenced}),
+            "gocb_refs": sorted({s["goose"]["gocb_ref"] for s in referenced}),
+        },
+    }
+
+
+def preserve_runtime_values(before, edited, field=None):
+    """Keep the saved representation of unchanged values across a browser JSON round trip."""
+    if isinstance(before, dict) and isinstance(edited, dict):
+        keys = [k for k in before if k in edited] + [k for k in edited if k not in before]
+        return {k: (edited[k] if k not in before or (k == "initial" and before.get("type") != edited.get("type"))
+                    else preserve_runtime_values(before[k], edited[k], k)) for k in keys}
+    if isinstance(before, list) and isinstance(edited, list):
+        if field in ("publications", "subscriptions", "dataset"):
+            def identity(item):
+                return item["name"] if field == "dataset" else (item["publisher"], item["stream_id"])
+            prior = {identity(item): item for item in before}
+            return [preserve_runtime_values(prior.get(identity(item)), item) for item in edited]
+        return [preserve_runtime_values(before[i], item) if i < len(before) else item
+                for i, item in enumerate(edited)]
+    # JSON.stringify(5.0) emits 5. A changed signal type retains its supplied initial value above.
+    if type(before) in (int, float) and type(edited) in (int, float) and before == edited:
+        return before
+    return edited
+
+
 def validate_draft(kind, draft, current):
     if not isinstance(draft, dict):
         return ["Ожидается JSON-объект."]
@@ -163,9 +262,11 @@ class Panel:
         self.port_registry = self.args.state / self.args.project / "ovs-ports.json"
         self.switch_registry = self.args.state / self.args.project / "ovs-switches.json"
         self.switch_templates = self.args.state / "ovs-templates"
+        self.switch_presets = self.args.root / "configs/switches/presets"
         self.scenario_dir = self.args.state / self.args.project / "scenarios"
         self.scenario_lock = Lock()
         self.metric_history = MetricHistory(self.args.state, self.args.project)
+        self.port_load = stand_console.PortLoadSampler()
         self.scenario_runs = ScenarioRuns(self)
 
     def added_switches(self):
@@ -194,28 +295,40 @@ class Panel:
         bridge = self.args.bridge if path == self.port_registry else self.added_switches().get(item, {}).get("bridge")
         if data.get("bridge") != bridge:
             return {}
-        return data["ports"]
+        return registry_ports(self.args.project, data["ports"])
 
     def switch_nodes(self):
         return {self.args.ovs_node, *self.added_switches(), *(port["node_id"] for port in self.extra_ports().values())}
 
     def restore_ovs_ports(self):
+        main_taps = set()
         for name, port in self.extra_ports().items():
             if port.get("deleting"):
                 continue
             try:
                 ensure_tap(self.args.bridge, name)
+                main_taps.add(name)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 logging.warning("Не удалось восстановить TAP %s: %s", name, error)
+        if main_taps:
+            try:
+                restore_tc_policies(self.args.bridge, main_taps)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                logging.warning("Не удалось восстановить очереди OVS %s: %s", self.args.bridge, error)
         for item, switch in self.added_switches().items():
             bridge = switch["bridge"]
             try:
                 self.verify_switch_owner(item, bridge)
-                for name, port in self.extra_ports(item).items():
-                    if not port.get("deleting"):
-                        ensure_tap(bridge, name)
+                taps = {name for name, port in self.extra_ports(item).items() if not port.get("deleting")}
+                for name in sorted(taps):
+                    ensure_tap(bridge, name)
+                restore_tc_policies(bridge, taps)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 logging.warning("Не удалось восстановить OVS %s: %s", bridge, error)
+        try:
+            restore_configured(self.args.project)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            logging.warning("Не удалось восстановить межмостовой veth каскада: %s", error)
 
     def verify_switch_owner(self, item, bridge):
         info, = rows("Bridge", ("external_ids",), [bridge])
@@ -223,15 +336,82 @@ class Panel:
                 self.args.project, item):
             raise ValueError("Мост OVS принадлежит другому проекту.")
 
+    def scenario_bridges(self, nodes):
+        on_map = {node["node_id"] for node in nodes if node["node_type"] == "cloud"}
+        bridges = {self.args.bridge: self.args.ovs_node}
+        for item, switch in sorted(self.added_switches().items()):
+            if item in on_map:
+                bridge = switch["bridge"]
+                self.verify_switch_owner(item, bridge)
+                if bridge in bridges:
+                    raise ValueError(f"{bridge}: мост связан с несколькими коммутаторами проекта.")
+                bridges[bridge] = item
+        return bridges
+
+    def kernel_link(self, nodes, bridges=None):
+        link = direct_link(self.args.project)
+        if not link:
+            return None
+        bridges = self.scenario_bridges(nodes) if bridges is None else bridges
+        names = {node["node_id"]: node["name"] for node in nodes}
+        ends = []
+        for end in link["ends"]:
+            node_id = bridges.get(end["bridge"])
+            if node_id not in names:
+                raise ValueError(f"{end['bridge']}: у моста нет узла на схеме проекта.")
+            ends.append({**end, "node_id": node_id, "name": names[node_id]})
+        return {**link, "ends": ends}
+
+    def scenario_ports(self, nodes, bridges):
+        node_bridges = {item: bridge for bridge, item in bridges.items()}
+        node_bridges.update({port["node_id"]: self.args.bridge
+                             for port in self.extra_ports().values() if not port.get("deleting")})
+        snapshots = {bridge: read_bridge(bridge) for bridge in bridges}
+        mappings = self.switch_mappings(nodes)
+        kernel = self.kernel_link(nodes, bridges)
+        direct_ports = {e["tap"]: e["bridge"] for e in kernel["ends"]} if kernel else {}
+        for _, direct, bridge in NPS_TRANSIT:
+            snapshot = snapshots.get(bridge)
+            if (snapshot and direct in snapshot.ports and direct not in mappings.values()
+                    and direct not in direct_ports):
+                raise ValueError(f"{bridge}: прямой транзит OVS недоступен. Восстановите пару veth.")
+        tap_bridges = {}
+        for (item, _), tap in mappings.items():
+            bridge = node_bridges.get(item)
+            if bridge is None or tap not in snapshots[bridge].ports:
+                continue
+            if tap in tap_bridges:
+                raise ValueError(f"{tap}: TAP связан с несколькими портами схемы.")
+            tap_bridges[tap] = bridge
+        for tap, bridge in direct_ports.items():
+            if tap not in snapshots[bridge].ports or tap in tap_bridges:
+                raise ValueError(f"{tap}: состав портов veth не соответствует схеме.")
+            tap_bridges[tap] = bridge
+        return snapshots, tap_bridges
+
+    @contextmanager
+    def ovs_edit(self, bridge):
+        with self.scenario_runs.lock, self.topology_lock, self.ovs_lock:
+            active = self.scenario_runs.status()
+            if active and active["status"] not in TERMINAL:
+                raise ValueError("Дождитесь завершения прогона перед изменением OVS.")
+            with bridge_lock(bridge):
+                yield
+
     def list_switch_templates(self):
-        templates = []
-        for path in self.switch_templates.glob("*.json"):
+        templates = {}
+        identifiers = {path.stem for directory in (self.switch_presets, self.switch_templates)
+                       for path in directory.glob("*.json") if path.is_file()}
+        for identifier in sorted(identifiers):
             try:
-                data = read_template(self.switch_templates, path.stem)
-                templates.append({"id": path.stem, "name": data["name"], "count": len(data["ports"])})
+                key = str(UUID(identifier))
+                if key in templates:
+                    continue
+                data = read_template(self.switch_templates, key, presets=self.switch_presets)
+                templates[key] = {"id": key, "name": data["name"], "count": len(data["ports"])}
             except (LookupError, ValueError, KeyError, TypeError) as error:
-                logging.warning("Недоступный шаблон OVS %s: %s", path.name, error)
-        return {"templates": sorted(templates, key=lambda item: item["name"].casefold())}
+                logging.warning("Недоступный шаблон OVS %s: %s", identifier, error)
+        return {"templates": sorted(templates.values(), key=lambda item: item["name"].casefold())}
 
     @staticmethod
     def switch_name(value):
@@ -248,15 +428,21 @@ class Panel:
             node = self.identify("node", item)
             known = ({self.args.ovs_node, *(port["node_id"] for port in self.extra_ports().values())}
                      if bridge == self.args.bridge else {item})
-            mappings = [port for entry in self.request("nodes") if entry["node_id"] in known
+            nodes = self.request("nodes")
+            mappings = [port for entry in nodes if entry["node_id"] in known
                         for port in entry["properties"].get("ports_mapping", [])]
+            if direct := self.kernel_link(nodes):
+                for end in direct["ends"]:
+                    if end["bridge"] == bridge:
+                        mappings.append({"name":end["tap"], "interface":end["tap"], "type":"tap",
+                                         "port_number":project_qos.extra_ordinal(mappings)})
             snapshot = read_bridge(bridge)
             if len(snapshot.mirrors) > int(snapshot.mirror is not None):
                 raise ValueError("На мосту есть зеркало, созданное вне панели. Сохранение было бы неполным.")
-            qos = read_qos(bridge).public
-            if qos["blocked"] or qos["issues"]:
-                raise ValueError("Проверьте действующий QoS перед сохранением шаблона.")
-            ports, mirror = template_ports(snapshot.config, qos["port_configs"], mappings)
+            qos = read_qos(bridge, counters=True).public
+            require_verified(qos)
+            ports, mirror = template_ports(snapshot.config, qos["port_configs"], mappings,
+                                           sources=qos.get("setting_sources"))
             identifier = str(uuid4())
             with TEMPLATE_LOCK:
                 if any(item["name"].casefold() == name.casefold() for item in self.list_switch_templates()["templates"]):
@@ -273,7 +459,7 @@ class Panel:
         if any(type(value) is not int or abs(value) > 50000 for value in (x, y)):
             raise ValueError("Недопустимая позиция на карте.")
         if "template" in body:
-            template = read_template(self.switch_templates, body["template"])
+            template = read_template(self.switch_templates, body["template"], presets=self.switch_presets)
             spec = template["ports"]
             mirror = template["mirror"]
             self.adapter_count(len(spec))
@@ -281,10 +467,7 @@ class Panel:
             count = self.adapter_count(body["count"])
             spec = [{"label": f"Порт {index + 1}", "settings": None, "qos": None} for index in range(count)]
             mirror = None
-        with self.scenario_runs.lock, self.topology_lock, self.ovs_lock:
-            active = self.scenario_runs.status()
-            if active and active["status"] not in TERMINAL:
-                raise ValueError("Дождитесь завершения прогона перед добавлением коммутатора.")
+        with self.ovs_edit(self.args.bridge):
             nodes = self.request("nodes")
             if any(node["name"].casefold() == name.casefold() for node in nodes):
                 raise ValueError("Имя уже используется на схеме.")
@@ -307,7 +490,8 @@ class Panel:
                 for tap in taps.values():
                     ensure_tap(bridge, tap)
                 snapshot = read_bridge(bridge)
-                desired = {"ports": {tap: spec[index]["settings"] or snapshot.config["ports"][tap]
+                desired = {"ports": {tap: ({"priority_tags": "never", **settings}
+                                          if (settings := spec[index]["settings"]) else snapshot.config["ports"][tap])
                                      for index, tap in taps.items()},
                            "mirror": remap_mirror(mirror, taps)}
                 if errors := validate_ovs(desired, snapshot.config):
@@ -318,7 +502,8 @@ class Panel:
                 policies = {tap: {"port": tap, **spec[index]["qos"]}
                             for index, tap in taps.items() if spec[index]["qos"]}
                 if policies:
-                    apply_port_policies(bridge, read_qos(bridge), policies)
+                    apply_template_policies(bridge, policies, sources={
+                        tap: spec[index]["qos_sources"] for index, tap in taps.items() if "qos_sources" in spec[index]})
                 write_json(self.port_registry_for(identifier), {"bridge": bridge,
                            "ports": {tap: {"node_id": identifier} for tap in taps.values()}})
                 registry[identifier] = {"bridge": bridge}
@@ -359,7 +544,7 @@ class Panel:
         name = body.get("name")
         if set(body) != {"name"} or not isinstance(name, str) or not TAP_NAME.fullmatch(name):
             raise ValueError("Укажите имя вида tap-monitor, до 15 символов.")
-        with self.topology_lock, self.ovs_lock:
+        with self.ovs_edit(bridge):
             existing = self.request("nodes")
             main = next((node for node in existing if node["node_id"] == owner), None)
             if not main:
@@ -395,7 +580,7 @@ class Panel:
         name = body.get("name")
         if set(body) != {"name"} or not isinstance(name, str) or not TAP_NAME.fullmatch(name):
             raise ValueError("Укажите имя порта TAP.")
-        with self.topology_lock, self.ovs_lock:
+        with self.ovs_edit(bridge):
             saved = self.extra_ports(item)
             if name not in saved or saved[name]["node_id"] != item:
                 raise ValueError(f"{name}: удалить можно дополнительный порт этого коммутатора.")
@@ -415,7 +600,7 @@ class Panel:
                 raise ValueError(f"{name}: сначала отсоедините линию от порта.")
             snapshot = read_bridge(bridge)
             ovs_port = snapshot.ports.get(name)
-            if ovs_port and name in read_qos(bridge).policies:
+            if ovs_port and read_qos(bridge).has_egress_policy(name):
                 raise ValueError(f"{name}: сначала отключите выходной QoS порта.")
             mirror_fields = ("output_port", "select_src_port", "select_dst_port")
             if ovs_port and any(ovs_port["_uuid"] in members(mirror[field])
@@ -451,7 +636,7 @@ class Panel:
         label = label.strip()
         if not 1 <= len(label) <= 48 or not label.isprintable():
             raise ValueError("Имя порта должно содержать от 1 до 48 печатных символов.")
-        with self.topology_lock, self.ovs_lock:
+        with self.ovs_edit(self.switch_bridge(item)):
             node = self.request(f"nodes/{item}")
             mappings = node["properties"].get("ports_mapping", [])
             matches = [port for port in mappings if port["type"] == "tap" and port["interface"] == tap]
@@ -513,8 +698,10 @@ class Panel:
 
     def controller(self, suffix, method, data):
         url = f"{self.args.gns3}/v2/projects/{self.args.project}/{suffix}".rstrip("/")
+        # A bulk transition includes the shutdown/startup of every Docker node.
+        timeout_s = 90 if method == "POST" and suffix in {"nodes/stop", "nodes/start"} else 30
         return drawing_request(url, method, data,
-                               open_url=lambda request, timeout: urlopen(request, timeout=max(timeout, 30)))
+                               open_url=lambda request, timeout: urlopen(request, timeout=max(timeout, timeout_s)))
 
     @staticmethod
     def adapter_count(value):
@@ -598,6 +785,7 @@ class Panel:
         with device_lock(self.args.state, self.args.project):
             records = read_devices(self.args.state, self.args.project)
             initial = self.device_config(name, item)
+            config = preserve_runtime_values(initial, config)
             old_publications = {stream["stream_id"]: stream for stream in initial["publications"]}
             publications = {stream["stream_id"]: stream for stream in config["publications"]}
             for sid, stream in publications.items():
@@ -846,10 +1034,11 @@ class Panel:
             time.sleep(0.15)
         raise ValueError(f"{name}: запуск новой конфигурации не подтверждён.")
 
-    def stream_catalog(self, *, include_nodes=False):
+    def stream_catalog(self, *, include_nodes=False, include_profile=False):
         nodes = self.request("nodes")
         registered = self.enroll(nodes)
         streams = []
+        configs = []
         for node in nodes:
             if node["node_type"] != "docker":
                 continue
@@ -857,11 +1046,15 @@ class Panel:
                 config = self.device_config(node["name"], node["node_id"], registered=registered)
             except LookupError:
                 continue
+            configs.append(config)
             for stream in config["publications"]:
                 streams.append(dict(stream, node_id=node["node_id"]) if include_nodes else stream)
         template = json.loads(self.template_path.read_text(encoding="utf-8"))["publications"][0]
-        return {"streams": sorted(streams, key=lambda stream: (stream["publisher"], stream["stream_id"])),
-                "template": template}
+        catalog = {"streams": sorted(streams, key=lambda stream: (stream["publisher"], stream["stream_id"])),
+                   "template": template}
+        if include_profile:
+            catalog["project_profile"] = project_stream_profile(self.args.root, configs)
+        return catalog
 
     def scenarios(self):
         scenarios = []
@@ -880,18 +1073,25 @@ class Panel:
             result["script"] = scenario_script(result["scenario"])
         return result
 
-    def checked_scenario(self, identifier, revision):
+    def scenario_revision(self, identifier, revision):
         stored = self.scenario(identifier)
         if type(revision) is not int or revision != stored["revision"]:
             raise ScenarioConflict("Сценарий изменился. Откройте актуальную версию.")
-        return self.save_scenario({"name": stored["scenario"]["name"], "script": stored["script"],
-                                   "revision": revision}, check=True)
+        return stored
+
+    def checked_scenario(self, identifier, revision):
+        stored = self.scenario_revision(identifier, revision)
+        representation = {"source": stored["source"]} if "source" in stored else {"script": stored["script"]}
+        return self.save_scenario({"name": stored["scenario"]["name"], "revision": revision, **representation},
+                                  check=True)
 
     def artificial_delays(self, links=None, nodes=None):
         links = self.request("links") if links is None else links
         nodes = self.request("nodes") if nodes is None else nodes
         mappings = self.switch_mappings(nodes)
         taps = {tap for link in links if (tap := self.switch_end(link, mappings)[1])}
+        if kernel := self.kernel_link(nodes):
+            taps.update(end["tap"] for end in kernel["ends"])
         delays = [f"фильтр задержки на линии {link['link_id'][:8]}" for link in links
                   if any(link.get("filters", {}).get("delay", []))]
         qdiscs = json.loads(remote_run(["tc", "-j", "qdisc", "show"]))
@@ -908,25 +1108,46 @@ class Panel:
         registered = self.enroll(nodes)
         links = self.request("links")
         mappings = self.switch_mappings(nodes)
-        snapshot = read_bridge(self.args.bridge)
-        inventory = {port["name"]: port for port in self.ovs_port_inventory(nodes, links, snapshot.ports)}
-        qos = read_qos(self.args.bridge).public
+        bridges = self.scenario_bridges(nodes)
+        snapshots, tap_bridges = self.scenario_ports(nodes, bridges)
+        inventory = {port["name"]: port for bridge, item in bridges.items()
+                     for port in self.ovs_port_inventory(nodes, links, snapshots[bridge].ports, item)
+                     if tap_bridges.get(port["name"]) == bridge}
+        all_qos = {bridge: read_qos(bridge, counters=True).public for bridge in bridges}
+        qos_ports = {port: config for qos in all_qos.values() for port, config in qos["port_configs"].items()
+                     if port in tap_bridges}
+        mirror_outputs = {tap for tap, bridge in tap_bridges.items()
+                          if any(snapshots[bridge].ports[tap]["_uuid"] in members(mirror["output_port"])
+                                 for mirror in snapshots[bridge].mirrors)}
         checks = []
 
         def check(label, level, detail):
             checks.append({"label": label, "level": level, "detail": detail})
 
+        for bridge, qos in all_qos.items():
+            try:
+                require_verified(qos)
+            except ValueError as error:
+                check("Выходной QoS", "error", f"{bridge}: {error}")
+
         devices = {node["name"]: node for node in nodes if node["node_type"] == "docker"}
         configs, paths = {}, {}
         foreground = {pair["publisher"], pair["subscriber"]} if pair else set()
         background = {traffic["source"], traffic["target"]} if traffic else set()
-        participants = (foreground if pair else devices.keys()) | background
+        is_nps = self.args.project in bg.PORTS
+        participants = (foreground if pair else devices.keys() - ({bg.NAME} if is_nps else set())) | background
         for name in sorted(participants):
             node = devices.get(name)
             try:
                 if node is None:
                     raise LookupError
-                configs[name] = self.device_config(name, node["node_id"], registered=registered)
+                if is_nps and name == bg.NAME and name in background - foreground:
+                    bg.verify_node(self.args.project, node)
+                else:
+                    configs[name] = self.device_config(name, node["node_id"], registered=registered)
+            except ValueError as error:
+                check(name, "error", str(error))
+                continue
             except LookupError:
                 check(name, "error" if name in foreground | background else "warn",
                       "Устройство отсутствует или не привязано к конфигурации GOOSE.")
@@ -941,16 +1162,52 @@ class Panel:
                 check(name, "error", "Нужна одна Ethernet-линия к зарегистрированному мосту. Проверьте схему.")
                 continue
             tap, link = attached[0]
-            if tap not in snapshot.ports:
-                check(name, "error", f"{tap} подключён к дополнительному OVS. Сценарный захват пока использует основной мост.")
+            if tap not in tap_bridges:
+                check(name, "error", f"{tap} не входит в зарегистрированный мост OVS этого проекта.")
                 continue
-            if inventory[tap]["host_status"] != "up" or link.get("suspend"):
+            if inventory.get(tap, {}).get("host_status") != "up" or link.get("suspend"):
                 check(name, "error", f"{tap} недоступен. Проверьте линию и состояние порта в инспекторе OVS.")
                 continue
-            paths[name] = {"tap": tap, "label": inventory[tap]["label"], "link": link["link_id"],
-                           "vlan": snapshot.config["ports"][tap],
-                           "publications": len(configs[name]["publications"]),
-                           "subscriptions": len(configs[name]["subscriptions"])}
+            bridge = tap_bridges[tap]
+            if is_nps and name == bg.NAME and (bridge, tap) != bg.PORTS[self.args.project][1:]:
+                check(name, "error", "Генератор фона подключён к другому выходу OVS.")
+                continue
+            paths[name] = {"tap": tap, "label": inventory[tap]["label"], "link": link["link_id"], "bridge": bridge,
+                           "vlan": snapshots[bridge].config["ports"][tap],
+                           "publications": len(configs.get(name, {}).get("publications", [])),
+                           "subscriptions": len(configs.get(name, {}).get("subscriptions", []))}
+
+        transit_nodes = {node["node_id"] for node in nodes if node["node_type"] in {"ethernet_hub", "ethernet_switch"}}
+        transit = {}
+        if kernel := self.kernel_link(nodes, bridges):
+            far, near = kernel["ends"]
+            if all(end["tap"] not in mirror_outputs for end in (far, near)):
+                transit = {far["bridge"]: {near["bridge"]}, near["bridge"]: {far["bridge"]}}
+        for link in links:
+            if link.get("suspend") or link.get("link_type", "ethernet") != "ethernet" or len(link["nodes"]) != 2:
+                continue
+            ends = []
+            for end in link["nodes"]:
+                item = end["node_id"]
+                tap = mappings.get((item, end["port_number"]))
+                ends.append(tap_bridges[tap] if tap in tap_bridges and tap not in mirror_outputs
+                            and inventory.get(tap, {}).get("host_status") == "up"
+                            else item if item in transit_nodes else None)
+            left, right = ends
+            if left and right:
+                transit.setdefault(left, set()).add(right)
+                transit.setdefault(right, set()).add(left)
+
+        def reachable(start, end):
+            pending, seen = [start], set()
+            while pending:
+                vertex = pending.pop()
+                if vertex == end:
+                    return True
+                if vertex not in seen:
+                    seen.add(vertex)
+                    pending.extend(transit.get(vertex, set()) - seen)
+            return False
 
         def channel(src, dst, title):
             if src not in paths or dst not in paths:
@@ -960,11 +1217,15 @@ class Panel:
                 check(title, "error", "Выберите устройства на разных портах OVS.")
             elif all(port["vlan"]["mode"] == "access" for port in (first, last)) and first["vlan"]["tag"] != last["vlan"]["tag"]:
                 check(title, "error", "Порты состоят в разных access VLAN. Проверьте вкладку «Порты, VLAN и QoS».")
-            elif any(snapshot.ports[port["tap"]]["_uuid"] in members(mirror["output_port"])
-                     for port in (first, last) for mirror in snapshot.mirrors):
+            elif any(port["tap"] in mirror_outputs for port in (first, last)):
                 check(title, "error", "Один из портов выделен для зеркала. Проверьте вкладку «Зеркалирование».")
+            elif not reachable(first["bridge"], last["bridge"]):
+                check(title, "error", "Между мостами устройств нет доступной Ethernet-линии проекта.")
+            elif first["bridge"] != last["bridge"]:
+                check(title, "warn", f"{first['tap']} → {first['bridge']} … {last['bridge']} → {last['tap']}. "
+                      "Связность схемы подтверждена. Пересылка VLAN и доставка проверяются захватом.")
             else:
-                check(title, "ok", f"{first['tap']} → {self.args.bridge} → {last['tap']}")
+                check(title, "ok", f"{first['tap']} → {first['bridge']} → {last['tap']}")
 
         if pair:
             publish, subscribe = pair["publisher"], pair["subscriber"]
@@ -987,7 +1248,7 @@ class Panel:
             channel(traffic["source"], traffic["target"], "Путь фона")
             if pair and traffic["target"] != subscribe:
                 check("Фоновая нагрузка", "warn", "Фон направлен к другому устройству и не нагружает измеряемый выход.")
-            elif profile := qos["port_configs"].get(paths.get(traffic["target"], {}).get("tap")):
+            elif profile := qos_ports.get(paths.get(traffic["target"], {}).get("tap")):
                 level = "warn" if traffic["rate_kbps"] <= profile["limit_kbps"] else "ok"
                 check("Фоновая нагрузка", level, f"Задано {traffic['rate_kbps']} кбит/с при лимите {profile['limit_kbps']} кбит/с.")
         if pair and not any(step["node"] == publish and step["stream"] == pair["stream"]
@@ -1006,25 +1267,42 @@ class Panel:
                 check("Часы Linux", "ok", "Часы ВМ читаются. Прогон проверит сдвиги контейнеров и разрывы захвата.")
         except (OSError, ValueError):
             check("Часы Linux", "error", "Не удалось прочитать системную шкалу времени ВМ.")
+        kernel_revisions = {bridge: {port: status.get("state_revision") for port, status in
+                                    qos.get("port_status", {}).items()} for bridge, qos in all_qos.items()}
         revision = sha256(canonical_bytes({"configs": configs, "paths": paths, "pair": pair, "traffic": traffic,
-                                           "ovs": snapshot.revision, "qos": qos["revision"]})).hexdigest()
+                                           "ovs": {bridge: row.revision for bridge, row in snapshots.items()},
+                                           "links": [{key: link.get(key) for key in ("link_id", "nodes", "suspend", "filters")}
+                                                     for link in links], "taps": tap_bridges,
+                                           "qos": {bridge: qos["revision"] for bridge, qos in all_qos.items()},
+                                           "kernel_qos": kernel_revisions})).hexdigest()
         return {"ready": all(row["level"] != "error" for row in checks), "checks": checks, "paths": paths,
-                "pair": pair, "traffic": traffic, "qos": qos["config"],
-                "qos_ports": qos["port_configs"], "bridge": self.args.bridge,
+                "pair": pair, "traffic": traffic, "qos": all_qos[self.args.bridge]["config"],
+                "qos_ports": qos_ports, "bridge": self.args.bridge, "bridges": list(bridges),
                 "steps": len(scenario["scenario"]["actions"]), "revision": revision}
 
     def save_scenario(self, body, identifier=None, *, check=False):
-        script = None
+        script = source_file = None
         if set(body) == {"name", "script", "revision"} and isinstance(body["script"], str):
             script = body["script"]
-            source = script_document(body["name"], script)
+            document = json.dumps(script_document(body["name"], script), allow_nan=False)
+        elif set(body) == {"name", "source", "revision"}:
+            source_file = body["source"]
+            if (not isinstance(source_file, dict) or set(source_file) != {"format", "content"}
+                    or source_file["format"] not in ("goose", "json") or not isinstance(source_file["content"], str)):
+                raise ValueError("Ожидается исходный файл сценария .goose или .json.")
+            content = source_file["content"]
+            if source_file["format"] == "goose":
+                script = content.removeprefix("\ufeff")
+                document = json.dumps(script_document(body["name"], script), allow_nan=False)
+            else:
+                document = content.encode("utf-8")
         elif set(body) == {"scenario", "revision"}:
-            source = body["scenario"]
+            document = json.dumps(body["scenario"], allow_nan=False)
         else:
             raise ValueError("Ожидается текст скрипта или JSON сценария.")
         if type(body["revision"]) is not int:
             raise ValueError("Ожидаются сценарий и номер его ревизии.")
-        name, actions = load_scenario(json.dumps(source, allow_nan=False), allow_names=True)
+        name, actions = load_scenario(document, allow_names=True)
         if len(name.strip()) > 160:
             raise ValueError("Название сценария должно содержать не более 160 символов.")
         known = {}
@@ -1049,6 +1327,8 @@ class Panel:
                                else list(action.values)})
         result = {"scenario": {"version": 1, "name": name.strip(), "actions": normalized}}
         result["script"] = script if script is not None else scenario_script(result["scenario"])
+        if source_file is not None:
+            result["source"] = source_file
         if check:
             return result
         with self.scenario_lock:
@@ -1073,7 +1353,8 @@ class Panel:
         self.identify("node", item)
         if set(body) not in ({"config", "revision"}, {"config", "revision", "preview"}):
             raise ValueError("Ожидается конфигурация OVS с текущей ревизией.")
-        with self.ovs_lock:
+        preview = body.get("preview") is True
+        with self.ovs_lock if preview else self.ovs_edit(bridge):
             current = read_bridge(bridge)
             if body["revision"] != current.revision:
                 raise ValueError("Параметры OVS изменились. Перечитайте состояние моста.")
@@ -1081,31 +1362,36 @@ class Panel:
             errors = validate_ovs(config, current.config)
             if errors:
                 raise ValueError("; ".join(errors))
+            config = {**config, "ports": {port: {"priority_tags": current.config["ports"][port]["priority_tags"],
+                                                **settings} for port, settings in config["ports"].items()}}
             target = mirror_directions(config["mirror"])
             if (target and target != current.config["mirror"] and
-                    target["output"] in read_qos(bridge).policies):
+                    read_qos(bridge).has_egress_policy(target["output"])):
                 raise ValueError("Сначала отключите выходной QoS порта назначения зеркала.")
-            if body.get("preview") is True:
+            if preview:
                 return {"initial": current.config, "desired": {**config, "mirror": mirror_directions(config["mirror"])}}
             apply_bridge(current, config)
             updated = read_bridge(bridge)
+            if updated.config != {**config, "mirror": target}:
+                raise ValueError("OVS не подтвердил параметры моста.")
             return {"initial": updated.config, "ovs_revision": updated.revision}
 
     def configure_qos(self, item, body=None):
         bridge = self.switch_bridge(item)
-        with self.scenario_runs.lock, self.ovs_lock:
-            if body is None:
+        if body is None:
+            with self.ovs_lock:
                 return read_qos(bridge, counters=True).public
-            if (not {"config", "revision"} <= body.keys()
-                    or body.keys() - {"config", "revision", "port", "preview"}
-                    or ("port" in body and not isinstance(body["port"], str))
-                    or type(body.get("preview", False)) is not bool):
-                raise ValueError("Ожидается профиль с текущей ревизией QoS.")
-            current = self.scenario_runs.status()
-            if not body.get("preview") and current and current["status"] not in TERMINAL:
-                raise ValueError("Дождитесь завершения прогона.")
-            return change_qos(bridge, body["config"], body["revision"],
-                              port=body.get("port"), preview=body.get("preview", False))
+        if (not {"config", "revision"} <= body.keys()
+                or body.keys() - {"config", "revision", "port", "preview", "state_revision"}
+                or ("port" in body and not isinstance(body["port"], str))
+                or ("state_revision" in body and (not isinstance(body["state_revision"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", body["state_revision"])))
+                or type(body.get("preview", False)) is not bool):
+            raise ValueError("Ожидается профиль с текущей ревизией QoS.")
+        preview = body.get("preview", False)
+        with self.ovs_lock if preview else self.ovs_edit(bridge):
+            return change_qos_locked(bridge, body["config"], body["revision"], port=body.get("port"), preview=preview,
+                                     expected_state=body.get("state_revision"))
 
     def node_statuses(self, nodes):
         dynamic = read_devices(self.args.state, self.args.project)
@@ -1180,10 +1466,11 @@ class Panel:
 
     def switch_mappings(self, nodes):
         known = self.switch_nodes()
-        return {(node["node_id"], entry["port_number"]): entry["interface"]
+        aliases = visual_ports(self.args.project)
+        return {(node["node_id"], entry["port_number"]): aliases.get(entry["interface"], entry["interface"])
                 for node in nodes if node["node_id"] in known
                 for entry in node["properties"].get("ports_mapping", [])
-                if entry["type"] == "tap"}
+                if entry.get("type") == "tap"}
 
     @staticmethod
     def switch_end(link, mappings):
@@ -1209,16 +1496,13 @@ class Panel:
                     before = time.monotonic()
                     if before - self.map_cached[0] < 2:
                         continue
-                    interfaces = json.loads(remote_run(["ip", "-j", "-s", "link", "show"]))
-                    at = (before + time.monotonic()) / 2
-                    stats = {row["ifname"]: row for row in interfaces
-                             if row.get("master") == "ovs-system" and "UP" in row.get("flags", ())}
+                    at, interfaces, limits = tap_readings()
                     result = {"traffic_links": links, "delivery": {}}
                     for link in links:
                         tap = link["tap"]
                         series = self.tap_history.setdefault(tap, TapHistory())
-                        if row := stats.get(tap):
-                            series.add(at, row["ifindex"], row.get("stats64") or row["stats"])
+                        if row := interfaces.get(tap):
+                            series.add(at, row["ifindex"], row.get("stats64") or row["stats"], limits.get(tap))
                         else:
                             series.add(at)
                         result[link["id"]] = {"sample": series.latest}
@@ -1245,11 +1529,7 @@ class Panel:
                 endpoint = next(end for end in link["nodes"] if end is not ovs_end)
                 links.append((link["link_id"], tap, endpoint["node_id"]))
                 device_ports[link["link_id"]] = endpoint
-            before_counters = time.monotonic()
-            raw_interfaces = remote_run(["ip", "-j", "-s", "link", "show"])
-            sampled_at = (before_counters + time.monotonic()) / 2
-            interfaces = {row["ifname"]: row for row in json.loads(raw_interfaces)
-                          if row.get("master") == "ovs-system" and "UP" in row.get("flags", [])}
+            sampled_at, interfaces, limits = tap_readings()
             primary_ports = set(ovs("list-ports", self.args.bridge).splitlines())
             bridge_ports = set(primary_ports)
             for node, switch in self.added_switches().items():
@@ -1269,23 +1549,39 @@ class Panel:
             now = time.monotonic()
             self.delivery.refresh(self.delivery_pairs(all_nodes, links, device_ports, configs, interfaces,
                                                       primary_ports.intersection(taps)), now)
-            linked_taps = {tap for _, tap, _ in links}
+            kernel = self.kernel_link(all_nodes)
+            kernel_taps = [end["tap"] for end in kernel["ends"]] if kernel else []
+            linked_taps = {tap for _, tap, _ in links}.union(kernel_taps)
+            sampled_taps = set(taps).union(tap for tap in kernel_taps if tap in interfaces and tap in bridge_ports)
             for tap in self.tap_history.keys() - linked_taps:
                 del self.tap_history[tap]
-            for tap in linked_taps - set(taps):
+            for tap in linked_taps - sampled_taps:
                 if tap in self.tap_history:
                     self.tap_history[tap].add(sampled_at)
-            for tap in taps:
+            for tap in sampled_taps:
                 interface = interfaces[tap]
                 stats = interface.get("stats64") or interface["stats"]
-                self.tap_history.setdefault(tap, TapHistory()).add(sampled_at, interface["ifindex"], stats)
+                self.tap_history.setdefault(tap, TapHistory()).add(sampled_at, interface["ifindex"], stats, limits.get(tap))
 
             statuses = self.node_statuses(all_nodes)
-            result = {"nodes": statuses, "config_nodes": [
+            result = {"nodes": statuses, "kernel_links": [], "config_nodes": [
                 {"id": node["node_id"], "name": node["name"],
                  "kind": "ovs" if node["node_id"] in switches else "device"}
                 for node in all_nodes if node["node_id"] in switches or node["node_id"] in statuses
             ]}
+            if kernel:
+                # Each direction is the TX counter on the sending end of the veth.
+                speeds = []
+                tx_bytes = []
+                for tap in kernel_taps:
+                    history = self.tap_history.get(tap)
+                    point = history.latest if history and history.latest else {}
+                    speeds.append(point["speed"][1] if "speed" in point else None)
+                    row = interfaces[tap] if tap in sampled_taps else {}
+                    tx_bytes.append((row.get("stats64") or row.get("stats") or {}).get("tx", {}).get("bytes"))
+                sample = {"at": sampled_at, "tx_bytes": tx_bytes, "speed": speeds}
+                result["kernel_links"].append({**kernel, "sample": sample, "show_rate": True,
+                                               "show_datasets": False, "datasets": []})
             for link_id, tap, device in links:
                 config = configs.get(device)
                 streams = {stream["stream_id"]: stream["goose"]["dataset_ref"]
@@ -1356,24 +1652,26 @@ class Panel:
         opts = SimpleNamespace(device=name, tap=tap, container=None, run=None, project=self.args.project,
                                experiment=experiment, log_root="/opt/goose-device/artifacts/logs")
         try:
-            report = sample(opts, read_records=read_recent_subscriptions)
+            report = sample(opts, read_records=subscription_snapshot)
             key = (name, report["container"], report["run"])
             with self.lock:
-                state = self.cache.get(key)
-                if state is None:
+                cached = self.cache.get(key)
+                if cached is None:
                     log = Path(opts.log_root) / experiment / name / f"{report['run']}.log"
-                    history = json.loads(remote_run(["docker", "exec", report["container"], "python3", "-c", READ_STATES, str(log)]))
                     state = Display()
-                    update_data(state, opts, report, history)
-                    self.cache[key] = state
+                    observed_ms, lines = subscription_snapshot(report["container"], log, full=True)
                 else:
-                    update_data(state, opts, report, report["lines"])
+                    state, prior_ms, prior_lines = cached
+                    observed_ms, lines = report["lines"]
+                    if observed_ms < prior_ms:
+                        observed_ms, lines = prior_ms, prior_lines
+                update_data(state, opts, report, lines)
+                self.cache[key] = state, observed_ms, lines
                 self.cache.move_to_end(key)
                 while len(self.cache) > 64:
                     self.cache.popitem(last=False)
-                now_ms = time.monotonic_ns() // 1_000_000
                 latest = {}
-                for line in report["lines"]:
+                for line in lines:
                     header, _, _ = line.partition(" detail=")
                     fields = dict(token.split("=", 1) for token in header.split() if "=" in token)
                     if fields.get("event") == "RX_FRAME_ACCEPTED" and fields.get("run") == report["run"]:
@@ -1382,8 +1680,7 @@ class Panel:
                 for stream in subscriptions:
                     name = stream["stream_id"]
                     timing = state.streams.get(name)
-                    elapsed = now_ms - timing[0] if timing and timing[0] else None
-                    status = "waiting" if timing is None else ("active" if elapsed is not None and 0 <= elapsed < timing[1] else "expired")
+                    status, elapsed = tal_status(timing, observed_ms)
                     event = latest.get(name, {})
                     values = state.values.get(name, [])
                     result.append(dict(stream=name, status=status, age_ms=elapsed, tal_ms=timing[1] if timing and timing[1] else None,
@@ -1412,9 +1709,10 @@ class Panel:
             known = {item}
         mappings = self.switch_mappings(node for node in all_nodes if node["node_id"] in known)
         nodes = {entry["node_id"]: entry for entry in all_nodes}
-        labels = {port["interface"]: port["name"] for node in all_nodes
+        labels = {mappings[key]: port["name"] for node in all_nodes
                   for port in node.get("properties", {}).get("ports_mapping", [])
-                  if mappings.get((node["node_id"], port["port_number"])) == port["interface"]}
+                  if port.get("type") == "tap"
+                  and (key := (node["node_id"], port["port_number"])) in mappings}
         peers = {}
         for link in links:
             for end in link["nodes"]:
@@ -1432,6 +1730,12 @@ class Panel:
                         "interface": interface or f"адаптер {other['adapter_number']}, порт {other['port_number']}",
                         "status": peer.get("status"),
                     })
+        if kernel := self.kernel_link(all_nodes):
+            for end, other in (kernel["ends"], kernel["ends"][::-1]):
+                if end["node_id"] == item and end["tap"] in bridge_ports:
+                    labels[end["tap"]] = end["tap"]
+                    peers[end["tap"]] = [{"name": other["name"], "interface": other["tap"],
+                                          "status": nodes[other["node_id"]].get("status")}]
         host = {entry["ifname"]: entry for entry in json.loads(remote_run(["ip", "-j", "link", "show"]))}
         mapped = set(mappings.values())
         removable = {name for name, port in self.extra_ports(item).items() if port["node_id"] == item}
@@ -1449,7 +1753,7 @@ class Panel:
             bridge = self.switch_bridge(item)
             snapshot = read_bridge(bridge)
             ports = [dict(config, name=name) for name, config in sorted(snapshot.config["ports"].items())]
-            return dict(kind="ovs", title=element["name"], status=element["status"], bridge=bridge,
+            return dict(kind="ovs", title=element["name"], status=element.get("status", "unknown"), bridge=bridge,
                         ports=ports, initial=snapshot.config, ovs_revision=snapshot.revision,
                         port_inventory=self.ovs_port_inventory(self.request("nodes"), links, snapshot.ports, item) if live else [])
         if group == "node":
@@ -1501,13 +1805,13 @@ class Panel:
             return dict(updated, errors=[])
 
 
-def handler(default_panel, additional_panels=()):
-    panels = {panel.args.project: panel for panel in (default_panel, *additional_panels)}
-    origin = default_panel.args.origin
+def handler(args, contexts):
+    panels = {panel.args.project: panel for panel in contexts}
+    origin = args.origin
     saved_review = SavedReview()
-    args = default_panel.args
     activation_lock = Lock()
     provisioning = args.root / "configs" / "web-provisioning.json"
+    workers = redundancy_projects(args.root)
 
     def activate(project, body):
         if body:
@@ -1550,11 +1854,25 @@ def handler(default_panel, additional_panels=()):
             self.end_headers()
 
         def process(self, save):
+            if serve_redundancy(self, args.root, origin, workers):
+                return
             request_origin = self.headers.get("Origin")
             if (request_origin or save) and request_origin != origin:
                 return self.reply(403, {"error": "Источник запроса запрещён."})
             address = urlsplit(self.path)
             parts = address.path.strip("/").split("/")
+            if not save and (parts == ["panel", "projects"] or
+                             len(parts) == 3 and parts[0] == "panel" and parts[2] == "topology"):
+                try:
+                    result = (project_catalog(args.gns3, panels, workers, provisioning.is_file()) if len(parts) == 2
+                              else project_topology(args.gns3, parts[1]))
+                    return self.reply(200, result)
+                except HTTPError as error:
+                    return self.reply(error.code, {"error": "Контроллер GNS3 не выдал запрошенные данные."})
+                except ValueError:
+                    return self.reply(400, {"error": "Некорректный идентификатор или ответ GNS3."})
+                except OSError:
+                    return self.reply(502, {"error": "Контроллер GNS3 недоступен."})
             panel = panels.get(parts[1]) if len(parts) >= 2 and parts[0] == "panel" else None
             if save and len(parts) == 3 and parts[0] == "panel" and parts[2] == "activate" and provisioning.is_file():
                 try:
@@ -1584,6 +1902,10 @@ def handler(default_panel, additional_panels=()):
                     raise LookupError("Маршрут истории не найден.")
                 if not save and parts == ["panel", panel.args.project, "map"]:
                     return self.reply(200, panel.map_telemetry())
+                if not save and len(parts) == 3 and parts[2] in {"stand", "stand-counters", "console-lock"}:
+                    reader = {"stand": stand_console.inventory, "stand-counters": stand_console.counters,
+                              "console-lock": stand_console.lock_status}[parts[2]]
+                    return self.reply(200, reader(panel, TERMINAL))
                 if not save and parts == ["panel", panel.args.project, "metrics"]:
                     return self.reply(200, panel.metrics(parse_qs(address.query).get("link", [None])[0]))
                 if not save and parts == ["panel", panel.args.project, "metrics-history"]:
@@ -1597,7 +1919,7 @@ def handler(default_panel, additional_panels=()):
                         raise ValueError("Граница истории вне диапазона часов ВМ.")
                     return self.reply(200, panel.metric_history.read(link, before))
                 if not save and parts == ["panel", panel.args.project, "streams"]:
-                    return self.reply(200, panel.stream_catalog())
+                    return self.reply(200, panel.stream_catalog(include_profile=True))
                 scenario_prefix = ["panel", panel.args.project, "scenarios"]
                 if parts[:3] == scenario_prefix:
                     if len(parts) == 3:
@@ -1619,22 +1941,33 @@ def handler(default_panel, additional_panels=()):
                         def play(body):
                             if set(body) - {"revision", "traffic", "pair", "preparation_revision", "deadlines"} or "revision" not in body:
                                 raise ValueError("Ожидаются ревизия сценария и параметры прогона.")
-                            validated = panel.checked_scenario(identifier, body["revision"])
-                            traffic = validate_traffic(body.get("traffic"))
+                            saved = panel.scenario_revision(identifier, body["revision"])
+                            traffic = validate_traffic(body.get("traffic"), project=panel.args.project)
                             deadlines = validate_deadlines(body.get("deadlines"))
-                            preparation = (panel.prepare_experiment(validated, body.get("pair"), traffic)
-                                           if preview or "pair" in body or "preparation_revision" in body else None)
-                            if preparation is not None:
+                            prepared = "pair" in body or "preparation_revision" in body
+                            validated = None
+                            def validate():
+                                nonlocal validated
+                                validated = panel.checked_scenario(identifier, body["revision"])
+                                if not preview and not prepared and (delays := panel.artificial_delays()):
+                                    raise ValueError("В проекте включена добавленная задержка: " + ", ".join(delays))
+                                return validated
+                            def prepare():
+                                preparation = panel.prepare_experiment(validated, body.get("pair"), traffic)
                                 preparation["deadlines"] = deadlines
                                 preparation["revision"] = sha256(canonical_bytes(
                                     (preparation["revision"], deadlines))).hexdigest()
-                            if preview:
+                                if not preview and not preparation["ready"]:
+                                    detail = " ".join(row["detail"] for row in preparation["checks"] if row["level"] == "error")
+                                    raise ValueError(detail)
+                                if not preview and body.get("preparation_revision") != preparation["revision"]:
+                                    raise ValueError("Состояние стенда изменилось. Повторите проверку перед запуском.")
                                 return preparation
-                            if preparation and (not preparation["ready"] or body.get("preparation_revision") != preparation["revision"]):
-                                raise ValueError("Состояние стенда изменилось. Повторите проверку перед запуском.")
-                            if preparation is None and (delays := panel.artificial_delays()):
-                                raise ValueError("В проекте включена добавленная задержка: " + ", ".join(delays))
-                            return panel.scenario_runs.begin(validated, traffic, preparation=preparation, deadlines=deadlines)
+                            if preview:
+                                validate()
+                                return prepare()
+                            return panel.scenario_runs.begin(saved, traffic, validate=validate,
+                                                             prepare=prepare if prepared else None, deadlines=deadlines)
                         return self.topology_action(play)
                     raise LookupError("Маршрут сценария не найден.")
                 runs_prefix = ["panel", panel.args.project, "scenario-runs"]
@@ -1703,6 +2036,13 @@ def handler(default_panel, additional_panels=()):
                     if save:
                         return self.topology_action(panel.create_switch)
                     return self.reply(200, panel.list_switch_templates())
+                if parts == ["panel", panel.args.project, "project-qos"]:
+                    if save:
+                        return self.topology_action(lambda body: project_qos.post(panel, body, TERMINAL), max_bytes=65536)
+                    return self.reply(200, project_qos.get(panel))
+                if save and parts == ["panel", panel.args.project, "common-qos"]:
+                    return self.topology_action(lambda body: project_qos.post(panel, body, TERMINAL, common=True),
+                                                max_bytes=65536)
                 if save and len(parts) == 5 and parts[:3] == ["panel", panel.args.project, "node"] and parts[4] == "switch-template":
                     item = str(UUID(parts[3]))
                     return self.topology_action(lambda body: panel.save_switch_template(item, body))
@@ -1715,8 +2055,14 @@ def handler(default_panel, additional_panels=()):
                         if "apply_config" in body or "preview_config" in body:
                             if "preview_config" in body:
                                 return panel.change_node(item, body)
-                            return panel.scenario_runs.manual_action(
-                                "config", item, lambda event: panel.change_node(item, body, event))
+                            def apply(event):
+                                # An explicit manual experiment records its own parameter changes.
+                                # Ordinary edits contend with the same lease as offline CLI calibrations.
+                                if event is not None or panel.args.project not in bg.PORTS:
+                                    return panel.change_node(item, body, event)
+                                with stand_console.shared_lease():
+                                    return panel.change_node(item, body)
+                            return panel.scenario_runs.manual_action("config", item, apply)
                         if (current := panel.scenario_runs.status()) and current["status"] not in TERMINAL:
                             raise ScenarioConflict("Управление узлом доступно после завершения прогона.")
                         return panel.change_node(item, body)
@@ -1760,7 +2106,11 @@ def handler(default_panel, additional_panels=()):
                 return self.reply(200, result)
             except LookupError as exc:
                 return self.reply(404, {"error": str(exc)})
+            except project_qos.ProjectConflict as exc:
+                return self.reply(409, exc.details)
             except ScenarioConflict as exc:
+                return self.reply(409, {"error": str(exc)})
+            except stand_console.ConsoleLocked as exc:
                 return self.reply(409, {"error": str(exc)})
             except (ValueError, TypeError) as exc:
                 return self.reply(400, {"error": str(exc)})
@@ -1885,7 +2235,23 @@ def handler(default_panel, additional_panels=()):
             self.process(False)
 
         def do_POST(self):
-            self.process(True)
+            address = urlsplit(self.path)
+            parts = address.path.strip("/").split("/")
+            strict = parse_qs(address.query).get("stand") == ["1"]
+            panel = panels.get(parts[1]) if len(parts) >= 3 and parts[0] == "panel" else None
+            ordinary_ovs = panel and panel.args.project in bg.PORTS and (
+                parts[2:] in (["project-qos"], ["common-qos"]) or
+                len(parts) == 5 and parts[2] == "node" and parts[4] in {"ovs", "qos"})
+            if not panel or self.headers.get("Origin") != origin or not (strict or ordinary_ovs):
+                return self.process(True)
+            try:
+                with stand_console.shared_lease():
+                    current = panel.scenario_runs.status()
+                    if strict and current and current["status"] not in TERMINAL:
+                        raise stand_console.ConsoleLocked("Активен сценарий испытаний.")
+                    return self.process(True)
+            except stand_console.ConsoleLocked as exc:
+                return self.reply(409, {"error": str(exc)})
 
         def log_request(self, code="-", size="-"):
             if str(code) not in {"200", "204"}:
@@ -1918,8 +2284,8 @@ def project_contexts(args):
         except (OSError, ValueError):
             logging.exception("Cannot read GOOSE project profile %s", path)
 
-    contexts = {args.project: Panel(args)}
-    bridges = {args.bridge: args.project}
+    contexts = {args.project: Panel(args)} if args.project else {}
+    bridges = {args.bridge: args.project} if args.project else {}
     for identifier, spec in profiles.items():
         try:
             project = str(UUID(identifier))
@@ -1940,8 +2306,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--project", type=UUID, required=True)
-    parser.add_argument("--ovs-node", type=UUID, required=True)
+    parser.add_argument("--project", type=UUID, help="legacy default OVS profile")
+    parser.add_argument("--ovs-node", type=UUID, help="OVS node of the legacy default profile")
     parser.add_argument("--autostart-config", type=Path)
     parser.add_argument("--image", default="goose-device:0.3.2-live.2")
     parser.add_argument("--runtime-binary", type=Path)
@@ -1952,11 +2318,14 @@ def main():
     parser.add_argument("--listen", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8089)
     args = parser.parse_args()
-    args.project, args.ovs_node = str(args.project), str(args.ovs_node)
-    panel, *additional = project_contexts(args)
-    for context in (panel, *additional):
+    if bool(args.project) != bool(args.ovs_node):
+        parser.error("--project and --ovs-node must be supplied together")
+    if args.project:
+        args.project, args.ovs_node = str(args.project), str(args.ovs_node)
+    contexts = project_contexts(args)
+    for context in contexts:
         context.restore_ovs_ports()
-    with ThreadingHTTPServer((args.listen, args.port), handler(panel, additional)) as server:
+    with ThreadingHTTPServer((args.listen, args.port), handler(args, contexts)) as server:
         server.serve_forever()
 
 

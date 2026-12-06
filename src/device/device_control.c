@@ -3,9 +3,7 @@
 #include "device_log.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <float.h>
 #include <json-c/json.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +25,7 @@ typedef struct {
     SignalValue values[DEVICE_MAX_SIGNALS];
 } TimedAction;
 
-typedef enum { GET, SET, PREPARE, ARM, CANCEL, INVALID } Command;
+typedef enum { GET, SET, PREPARE, ARM, CANCEL, QUIESCE, INVALID } Command;
 typedef enum { EMPTY, READY, REPLIED } Mailbox;
 
 typedef struct {
@@ -37,12 +35,15 @@ typedef struct {
     size_t count;
     TimedAction actions[MAX_TIMED_ACTIONS];
     uint32_t revision;
+    bool publications_quiesced;
+    uint64_t quiesce_before_ns, quiesce_after_ns;
     SignalValue values[DEVICE_MAX_SIGNALS];
 } Request;
 
 struct DeviceControlState {
     int fd;
     struct sockaddr_un address;
+    char run[sizeof(((struct sockaddr_un *)0)->sun_path)];
     PublisherManager *manager;
     pthread_t worker;
     atomic_bool stop;
@@ -87,38 +88,13 @@ static bool valid_request_id(const char *request_id)
         strspn(request_id, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-") == length;
 }
 
-static bool parse_value(SignalType type, json_object *value, SignalValue *out)
-{
-    switch (type) {
-        case SIGNAL_BOOLEAN:
-            if (!json_object_is_type(value, json_type_boolean)) return false;
-            out->boolean = json_object_get_boolean(value);
-            return true;
-        case SIGNAL_INT32: {
-            if (!json_object_is_type(value, json_type_int)) return false;
-            int64_t value_i = json_object_get_int64(value);
-            if (value_i < INT32_MIN || value_i > INT32_MAX) return false;
-            out->integer = (int32_t)value_i;
-            return true;
-        }
-        case SIGNAL_FLOAT32: {
-            if (!json_object_is_type(value, json_type_int) && !json_object_is_type(value, json_type_double)) return false;
-            double value_f = json_object_get_double(value);
-            if (!isfinite(value_f) || fabs(value_f) > FLT_MAX) return false;
-            out->real = (float)value_f;
-            return true;
-        }
-    }
-    return false;
-}
-
 static const char *parse_values(PublicationRuntime *publication, json_object *values,
                                 SignalValue *candidate)
 {
     size_t count = publication->config->signal_count;
     if (json_object_array_length(values) != count) return "wrong_value_count";
     for (size_t i = 0; i < count; i++)
-        if (!parse_value(publication->config->signals[i].type, json_object_array_get_idx(values, i), &candidate[i]))
+        if (!signal_parse_value(publication->config->signals[i].type, json_object_array_get_idx(values, i), &candidate[i]))
             return "invalid_value";
     return NULL;
 }
@@ -175,7 +151,10 @@ static const char *decode_request(Request *request, PublisherManager *manager, j
     else if (!strcmp(action, "prepare")) request->command = PREPARE;
     else if (!strcmp(action, "arm")) request->command = ARM;
     else if (!strcmp(action, "cancel")) request->command = CANCEL;
+    else if (!strcmp(action, "quiesce_publications")) request->command = QUIESCE;
     else request->command = INVALID;
+    if (request->command == QUIESCE)
+        return json_object_object_length(obj) == 1 ? NULL : "invalid_request";
     if (request->command >= PREPARE && request->command <= CANCEL) {
         if (!valid_id) return "invalid_request";
         if (request->command == PREPARE) return decode_plan(request, manager, obj);
@@ -198,6 +177,7 @@ static const char *decode_request(Request *request, PublisherManager *manager, j
 
 static const char *prepare_plan(DeviceControlState *control, const Request *request, uint64_t now_ns)
 {
+    if (control->manager->quiesce_before_ns) return "publications_quiesced";
     if (control->action_count) return "plan_busy";
     for (size_t i = 0; i < request->count; i++) {
         const TimedAction *step = &request->actions[i];
@@ -268,10 +248,35 @@ static void apply_due_actions(DeviceControlState *control, uint64_t loop_wake_ns
     }
 }
 
+static void quiesce_publications(DeviceControlState *control, Request *request)
+{
+    if (request->error) return;
+    if (control->action_count) {
+        request->error = "plan_busy";
+        return;
+    }
+    PublisherManager *manager = control->manager;
+    bool already_quiesced = manager->quiesce_before_ns != 0;
+    if (!publisher_manager_quiesce(manager)) {
+        request->error = "clock_error";
+        return;
+    }
+    request->quiesce_before_ns = manager->quiesce_before_ns;
+    request->quiesce_after_ns = manager->quiesce_after_ns;
+    if (!already_quiesced)
+        device_log_rt("PUBLICATIONS_QUIESCED", NULL, manager->quiesce_after_ns / 1000000, -1, false, 0, 0,
+                      "quiesce_before_ns=%llu quiesce_after_ns=%llu",
+                      (unsigned long long)manager->quiesce_before_ns, (unsigned long long)manager->quiesce_after_ns);
+}
+
 static void apply_request(DeviceControlState *control, Request *request, uint64_t now_ns)
 {
     if (request->command >= PREPARE && request->command <= CANCEL) {
         timed_request(control, request, now_ns);
+        return;
+    }
+    if (request->command == QUIESCE) {
+        quiesce_publications(control, request);
         return;
     }
     TimedAction *step = &request->actions[0];
@@ -279,8 +284,10 @@ static void apply_request(DeviceControlState *control, Request *request, uint64_
     const char *stream = publication ? publication->config->stream_id : NULL;
     uint32_t previous = publication ? publication->revision : 0;
     DatasetApplyTime timing = {0};
+    request->publications_quiesced = control->manager->quiesce_before_ns != 0;
     if (request->command == SET && !request->error) {
-        if (step->revision != previous) request->error = "revision_conflict";
+        if (request->publications_quiesced) request->error = "publications_quiesced";
+        else if (step->revision != previous) request->error = "revision_conflict";
         else if (!publisher_replace_dataset(publication, step->values, now_ns, &timing))
             request->error = "cannot_replace_dataset";
     }
@@ -300,17 +307,25 @@ static void apply_request(DeviceControlState *control, Request *request, uint64_
     }
 }
 
-static json_object *response(const Request *request)
+static json_object *response(const Request *request, const char *run)
 {
     json_object *result = json_object_new_object();
     if (request->error) {
         json_object_object_add(result, "error", json_object_new_string(request->error));
     } else if (request->command != GET && request->command != SET) {
         json_object_object_add(result, "status", json_object_new_string("ok"));
+        if (request->command == QUIESCE) {
+            json_object_object_add(result, "publications_quiesced", json_object_new_boolean(true));
+            json_object_object_add(result, "run", json_object_new_string(run));
+            json_object_object_add(result, "quiesce_before_ns", json_object_new_uint64(request->quiesce_before_ns));
+            json_object_object_add(result, "quiesce_after_ns", json_object_new_uint64(request->quiesce_after_ns));
+        }
     } else {
         const StreamConfig *config = request->actions[0].publication->config;
         json_object *values = json_object_new_array_ext((int)config->signal_count);
         json_object_object_add(result, "revision", json_object_new_int64(request->revision));
+        if (request->command == GET)
+            json_object_object_add(result, "publications_quiesced", json_object_new_boolean(request->publications_quiesced));
         json_object_object_add(result, "values", values);
         for (size_t i = 0; i < config->signal_count; i++) {
             SignalValue value = request->values[i];
@@ -318,6 +333,13 @@ static json_object *response(const Request *request)
                 case SIGNAL_BOOLEAN: json_object_array_add(values, json_object_new_boolean(value.boolean)); break;
                 case SIGNAL_INT32: json_object_array_add(values, json_object_new_int(value.integer)); break;
                 case SIGNAL_FLOAT32: json_object_array_add(values, json_object_new_double(value.real)); break;
+                case SIGNAL_QUALITY: json_object_array_add(values, json_object_new_int(value.quality)); break;
+                case SIGNAL_UTC_TIME: {
+                    char stamp[17];
+                    signal_format_utc(value.utc_time, stamp);
+                    json_object_array_add(values, json_object_new_string(stamp));
+                    break;
+                }
             }
         }
     }
@@ -362,7 +384,7 @@ static void *serve_requests(void *argument)
             nanosleep(&pause, NULL);
         }
 
-        json_object *reply = response(&control->request);
+        json_object *reply = response(&control->request, control->run);
         const char *body = json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN);
         if (body && peer_size <= sizeof(peer))
             (void)sendto(control->fd, body, strlen(body), 0, (const struct sockaddr *)&peer, peer_size);
@@ -405,6 +427,7 @@ bool device_control_open(DeviceControl *control, const char *directory, const ch
     if (state) {
         state->fd = fd;
         state->address = address;
+        strcpy(state->run, run);
         state->manager = manager;
         atomic_init(&state->stop, false);
         atomic_init(&state->mailbox, EMPTY);

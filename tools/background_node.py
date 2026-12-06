@@ -1,0 +1,82 @@
+"""Identity of the dedicated background-source adapter on the two NPS lab topologies."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from uuid import UUID, uuid4, uuid5
+
+
+STAR = "70513301-9584-4153-8d63-efad9f24c7f8"
+CASCADE = "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d"
+NAME = "bg-01"
+IMAGE = "goose-lab-background:step3"
+IMAGE_ID = "sha256:baf1bbea8fb4e3bca4aa36a9f3f9ba015c99ba198f40098c179bc0b4c217a457"
+IDLE = "/bin/sleep infinity"
+PORTS = {
+    STAR: ("OVS", "br-g868d722a", "tap-bg-star"),
+    CASCADE: ("OVS-far", "br-s5e9197f58d", "tap-bg-cascade"),
+}
+
+
+def node_id(project):
+    return str(uuid5(UUID(project), "goose-lab/background/" + NAME))
+
+
+def mac_address(project):
+    identifier = node_id(project)
+    return f"02:42:{identifier[2:4]}:{identifier[4:6]}:{identifier[6:8]}:00"
+
+
+def verify_node(project, node):
+    p = node.get("properties", {})
+    if (node.get("node_id") != node_id(project) or node.get("name") != NAME or node.get("node_type") != "docker"
+            or node.get("compute_id") != "local" or p.get("image") != IMAGE or p.get("adapters") != 1
+            or p.get("mac_address", "").lower() != mac_address(project) or p.get("start_command") != IDLE):
+        raise ValueError(f"{NAME}: GNS3 identity, image or interface differs from the lab manifest")
+    return node
+
+
+def running_container(project, node):
+    verify_node(project, node)
+    if node.get("status") != "started" or not (cid := node["properties"].get("container_id")):
+        raise ValueError(f"{NAME}: background container is stopped")
+    container, = json.loads(subprocess.check_output(["docker", "inspect", cid], text=True, timeout=15))
+    if (container["Id"] != cid or container["Name"] != f"/GNS3.{NAME}.{project}"
+            or container["Image"] != IMAGE_ID or not container["State"]["Running"]):
+        raise ValueError(f"{NAME}: background container identity changed")
+    return cid
+
+
+def source_qdisc(project, node, action="status"):
+    """Manage only eth0 of this project-owned Docker node. restore verifies its original kernel default."""
+    cid = running_container(project, node)
+    if action not in {"status", "ensure", "restore"}:
+        raise ValueError("Unknown source qdisc action")
+    command = ["docker", "exec", "-i", cid, "python3", "-I", "-B", "-", action, project,
+               node_id(project), cid, mac_address(project)]
+    program = Path(__file__).with_name("background_tbf.py").read_bytes()
+    return json.loads(subprocess.check_output(command, input=program, timeout=20))
+
+
+def ensure_binary(project, node):
+    """Stage the verified binary and restore the isolated source shaper after container recreation."""
+    cid = running_container(project, node)
+    source_qdisc(project, node, "ensure")
+    def run(*cmd):
+        return subprocess.check_output(cmd, text=True, timeout=15).strip()
+    path = Path(__file__).resolve().parents[1] / "runtime" / "goose-bg-source"
+    expected = hashlib.sha256(path.read_bytes()).hexdigest()
+    target = "/usr/local/bin/goose-bg-source"
+    if subprocess.run(["docker","exec",cid,"test","-x",target], timeout=15).returncode == 0:
+        if run("docker","exec",cid,"sha256sum",target).split()[0] == expected:
+            return target, expected
+    temp = target + "." + uuid4().hex
+    try:
+        run("docker","cp",str(path),cid+":"+temp)
+        if run("docker","exec",cid,"sha256sum",temp).split()[0] != expected:
+            raise ValueError("Staged background binary SHA256 differs")
+        run("docker","exec",cid,"chmod","0555",temp)
+        run("docker","exec",cid,"mv","-f",temp,target)
+    finally:
+        run("docker","exec",cid,"rm","-f",temp)
+    return target, expected

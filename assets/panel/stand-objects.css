@@ -1,0 +1,37 @@
+.gs-object-dock-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.gs-object-dock-head h2, .gs-object-block h3, .gs-object-block h4 { margin:0; }
+.gs-object-block { margin:0 0 14px; padding:14px 18px; border:1px solid #c9d6e0; border-radius:8px; background:#fff; color:#19334b; }
+.gs-object-block h3 { font-size:17px; }
+.gs-object-block h4 { margin:10px 0 3px; font-size:14px; }
+.gs-object-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px 14px; align-items:end; margin:8px 0; }
+.gs-object-grid .gp-field { min-width:0; }
+.gs-object-grid input, .gs-object-grid select { max-width:100%; min-width:0; }
+.gs-object-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 16px; margin:10px 0; font-size:14px; }
+.gs-object-facts dt { color:#435c70; }
+.gs-object-facts dd { margin:0; overflow-wrap:anywhere; }
+.gs-object-tag { color:#294e69; font-variant-numeric:tabular-nums; margin:5px 0; }
+.gs-stream { padding:2px 0 8px; border-bottom:1px solid #dae2e8; }
+.gs-stream:last-child { border-bottom:0; }
+.gs-object-json { margin-top:12px; }
+.gs-object-json textarea, .gs-object-json pre { display:block; box-sizing:border-box; width:100%; margin-top:8px; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.45 monospace; }
+.gs-object-json textarea { min-height:200px; resize:vertical; }
+.gs-object-table { font-size:13px; }
+.gs-object-signals summary, .gs-object-json summary { cursor:pointer; padding:3px 0; }
+.gs-device-identity { margin:0 0 12px; color:#38576a; }
+.gs-device-identity strong { color:#19334b; }
+.gs-device-stream-row, .gs-device-actions, .gs-measure-form, .gs-stream-picker {
+  display:flex; flex-wrap:wrap; gap:7px 12px; align-items:center;
+}
+.gs-device-stream-row { padding:5px 0; border-bottom:1px solid #dfe7ed; }
+.gs-device-stream-row > :last-child { margin-left:auto; }
+.gs-device-stream-row [aria-pressed=true] { border-color:#327b76; background:#e4f2ee; color:#125448; }
+.gs-goose-stat { color:#3e5a6c; font-variant-numeric:tabular-nums; }
+.gs-device-actions, .gs-measure-form, .gs-stream-picker { margin-top:9px; }
+.gs-stream-picker { align-items:flex-start; flex-direction:column; }
+.gs-measure-form[hidden], .gs-stream-picker[hidden] { display:none; }
+.gs-reference-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:8px 14px; }
+.gs-reference textarea { box-sizing:border-box; width:100%; min-width:0; field-sizing:content; resize:vertical; overflow-wrap:anywhere; font:inherit; line-height:1.35; padding:6px; border:1px solid #aebfc8; border-radius:4px; }
+.gs-dataset td { vertical-align:middle; }
+.gs-dataset .gp-field > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.gs-dataset .gp-field input, .gs-dataset .gp-field select { width:100%; box-sizing:border-box; }
+.gs-object-block > .gp-error:empty { display:none; }

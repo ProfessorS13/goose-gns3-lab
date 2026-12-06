@@ -16,27 +16,32 @@ from live_link_probe import remote_run, sample
 
 
 FIELDS = ("device", "experiment", "run")
-READ_STATES = """import json, sys
+READ_STATES = """import json, sys, time
 states = {}
 freshness = {}
+timed = sys.argv[-1] == '--timed'
+if timed: sys.argv.pop()
 events = {b'event=STATE_ACCEPTED': states, b'event=RX_FRAME_ACCEPTED': freshness,
           b'event=SUBSCRIPTION_EXPIRED': freshness}
 with open(sys.argv[1], 'rb') as log:
+    size = log.seek(0, 2)
+    observed_ms = time.monotonic_ns() // 1000000
+    start = 0
     if len(sys.argv) > 2:
-        size = log.seek(0, 2)
         start = max(0, size - int(sys.argv[2]))
-        log.seek(max(0, start - 1))
-        if start:
-            log.readline()
-    for line in log:
+    log.seek(max(0, start - 1))
+    if start: log.readline(size - log.tell())
+    while log.tell() < size:
+        line = log.readline(size - log.tell())
+        if not line: break
         target = events.get(line.partition(b' ')[0])
         if target is not None:
             head, separator, _ = line.partition(b' detail=')
             _, _, stream = head.partition(b' stream=')
             if separator and stream and line.endswith(b'\\n'):
                 target[stream.partition(b' ')[0]] = line
-print(json.dumps([line.decode('utf-8', 'replace').rstrip()
-                  for line in [*states.values(), *freshness.values()]]))
+lines = [line.decode('utf-8', 'replace').rstrip() for line in [*states.values(), *freshness.values()]]
+print(json.dumps([observed_ms, lines] if timed else lines))
 """
 RECENT_SUBSCRIPTION_LOG_BYTES = 2 * 1024 * 1024
 
@@ -44,6 +49,20 @@ RECENT_SUBSCRIPTION_LOG_BYTES = 2 * 1024 * 1024
 def read_recent_subscriptions(container, log):
     return json.loads(remote_run(["docker", "exec", container, "python3", "-c", READ_STATES,
                                   str(log), str(RECENT_SUBSCRIPTION_LOG_BYTES)]))
+
+
+def subscription_snapshot(container, log, *, full=False):
+    args = [] if full else [str(RECENT_SUBSCRIPTION_LOG_BYTES)]
+    return json.loads(remote_run(["docker", "exec", container, "python3", "-c", READ_STATES, str(log), *args, "--timed"]))
+
+
+def tal_status(timing, observed_ms):
+    if timing == (0, 0):  # Explicit SUBSCRIPTION_EXPIRED event.
+        return "expired", None
+    if timing is None or timing[1] <= 0 or timing[0] > observed_ms:
+        return "waiting", None
+    age = observed_ms - timing[0]
+    return ("active" if age < timing[1] else "expired"), age
 
 
 @dataclass
@@ -104,10 +123,10 @@ def format_card(options, streams, display, now_ms, rates):
     labels = {"kc01.commands": "КЦ", "uso01.measurements": "Изм.", "uso02.status": "Статус", "uso01.probe": "Probe"}
     for stream in streams:
         label = labels.get(stream, stream)
-        timing = display.streams.get(stream)
-        if timing is None:
+        supervision, _ = tal_status(display.streams.get(stream), now_ms)
+        if supervision == "waiting":
             status = "ожид."
-        elif 0 <= now_ms - timing[0] < timing[1]:
+        elif supervision == "active":
             active += 1
             values = display.values.get(stream)
             status = "/".join(f"{float(v):.5g}" for v in values) if values else "принято"

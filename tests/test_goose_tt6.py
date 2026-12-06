@@ -32,11 +32,20 @@ class TestGooseTT6(unittest.TestCase):
 
     def test_late_and_unobserved_have_distinct_verdicts(self):
         late = self.measure([dict(self.rx, accept_before_ns=13_000_101, accept_after_ns=13_000_201)])
-        missing = self.measure([dict(self.rx, st=6)])
+        missing = self.measure([dict(self.rx, st=6, accept_after_ns=14_000_000)])
         short = self.measure([dict(self.rx, st=6)], end=12_000_000)
         self.assertEqual((late["late"], late["status"]), (1, "failed"))
         self.assertEqual((missing["not_observed"], missing["status"]), (1, "failed"))
         self.assertEqual((short["unverified"], short["status"]), (1, "unverified"))
+
+    def test_missing_tx_and_missing_receiver_evidence_are_unverified(self):
+        without_tx = tt6_delivery([self.action], [], (0, 0), (1, 20_000_000))
+        without_rx = self.measure([])
+        short_rx_log = self.measure([dict(self.rx, st=6)])
+        for result, reason in ((without_tx, "no_confirmed_tx"), (without_rx, "no_rx_evidence"),
+                               (short_rx_log, "insufficient_rx_follow_up")):
+            self.assertEqual((result["status"], result["not_observed"]), ("unverified", 0))
+            self.assertEqual(result["records"][0]["reason"], reason)
 
     def test_no_op_is_excluded(self):
         self.action["status"] = "no_change"

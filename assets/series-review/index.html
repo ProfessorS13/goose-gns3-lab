@@ -19,29 +19,137 @@
         <button id="demo" type="button" hidden>Загрузить демонстрацию</button>
         <button id="clear" type="button" hidden>Очистить</button>
       </div>
-      <details id="inventory" hidden><summary>Список архивов</summary><ul id="runs"></ul></details>
+      <details id="inventory" hidden><summary>Список прогонов</summary><ul id="runs"></ul></details>
       <p id="status" role="status" aria-live="polite">Откройте архивы отдельных прогонов или папку с ними.</p>
+    </section>
+    <nav id="analysis-views" class="actions analysis-views" aria-label="Вид анализа" hidden>
+      <button id="show-series" type="button" aria-controls="workspace" aria-pressed="true">Зависимости GOOSE</button>
+      <button id="show-prp" type="button" aria-controls="prp-workspace" aria-pressed="false">Сравнение PRP</button>
+    </nav>
+    <section id="prp-workspace" hidden aria-labelledby="prp-title">
+      <div class="section-title"><h2 id="prp-title">Сравнение PRP</h2></div>
+      <form id="prp-filters" aria-label="Фильтры сравнения PRP" hidden>
+        <label id="prp-series-label" hidden>Серия<select id="prp-series"></select></label>
+        <label>Строки<select id="prp-rows-mode"><option value="groups">По режимам нагрузки</option><option value="runs">По прогонам</option></select></label>
+        <label>Фаза<select id="prp-phase"></select></label>
+        <label>Подписчик<select id="prp-subscriber"></select></label>
+        <label>Путь TAP<select id="prp-lane"><option value="">LAN A и LAN B</option><option value="a">LAN A</option><option value="b">LAN B</option></select></label>
+      </form>
+      <p id="prp-status" role="status" aria-live="polite"></p>
+      <div id="prp-results" hidden>
+        <details id="prp-separations" class="analysis-section" hidden>
+          <summary>Различия между прогонами</summary>
+          <ul id="prp-separation-rows"></ul>
+        </details>
+        <section class="analysis-section" aria-labelledby="prp-load-title">
+          <div class="section-title actions">
+            <h3 id="prp-load-title">Зависимость от фактического фона</h3>
+            <label class="filter-label">Точки измерения<select id="prp-plot-scope"><option value="logical">Логическая доставка</option><option value="tap">Физический путь TAP</option></select></label>
+            <label class="filter-label">Показатель<select id="prp-plot-metric"><option value="delivery">Доставка</option><option value="loss">Потери</option><option value="delay">Задержка p99</option><option value="jitter">Джиттер p99</option></select></label>
+          </div>
+          <p class="metric-note">Одна точка соответствует прогону. Фон измерен на входах УСО‑2. Для логической доставки скорости LAN суммируются, для физического пути берётся скорость его LAN.</p>
+          <div id="prp-load-plot" class="plot" aria-labelledby="prp-load-title"></div>
+        </section>
+        <section class="analysis-section" aria-labelledby="prp-gates-title">
+          <div class="section-title"><h3 id="prp-gates-title">Диагностика 1 / 100 / 3 мс</h3></div>
+          <p class="metric-note" id="prp-gate-scope"></p>
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col">Режим или прогон</th><th scope="col">Расписание КЦ ≤ 1 мс</th><th scope="col">Макс. опоздание КЦ, мс</th><th scope="col">Логические кадры ≤ 100 мс</th><th scope="col">Новые состояния TT6 ≤ 3 мс</th></tr></thead>
+            <tbody id="prp-gates"></tbody>
+          </table></div>
+        </section>
+        <section class="analysis-section" aria-labelledby="prp-logical-title">
+          <div class="section-title"><h3 id="prp-logical-title">Логическая доставка КЦ → УСО</h3></div>
+          <p class="metric-note">Исходный кадр считается один раз у каждого УСО. В столбце лишних RX видны дополнительные копии и подтверждённое отбрасывание приложением. Потеря означает отсутствие RX за 5 с при полном наблюдении.</p>
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col">Режим или прогон</th><th scope="col">УСО</th><th scope="col">В срок / TX</th><th scope="col">Доставка (PDR)</th><th scope="col">Потери (PLR)</th><th scope="col">Поздно / нет оценки</th><th scope="col">p99 задержки, мс</th><th scope="col">p99 джиттера, мс</th><th scope="col">Лишние RX</th></tr></thead>
+            <tbody id="prp-logical"></tbody>
+          </table></div>
+        </section>
+        <section class="analysis-section" aria-labelledby="prp-tap-title">
+          <div class="section-title"><h3 id="prp-tap-title">Доставка TAP → TAP и копии по LAN</h3></div>
+          <p class="metric-note">Выбор LAN применяется к физическим измерениям. Намеренно отключённые пути показаны отдельно. Лишние копии считаются по повторным входным кадрам той же LAN у УСО.</p>
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col">Режим или прогон</th><th scope="col">LAN</th><th scope="col">УСО</th><th scope="col">В срок / TX</th><th scope="col">Доставка (PDR)</th><th scope="col">Потери (PLR)</th><th scope="col">Поздно / нет оценки</th><th scope="col">Отключено</th><th scope="col">p99 задержки, мс</th><th scope="col">p99 джиттера, мс</th><th scope="col">Лишние копии LAN</th></tr></thead>
+            <tbody id="prp-tap"></tbody>
+          </table></div>
+        </section>
+        <details id="prp-background" class="analysis-section" hidden>
+          <summary>Фактический фон по прогонам</summary>
+          <p class="metric-note">Скорость по Ethernet-байтам, зафиксированным на входах УСО‑2. Границы соответствуют выбранной фазе.</p>
+          <div class="table-scroll"><table>
+            <thead><tr><th scope="col">Прогон</th><th scope="col">Профиль</th><th scope="col">Задано на активную LAN, Мбит/с</th><th scope="col">Измерено A, Мбит/с</th><th scope="col">Измерено B, Мбит/с</th></tr></thead>
+            <tbody id="prp-load"></tbody>
+          </table></div>
+        </details>
+      </div>
     </section>
     <section id="workspace" hidden aria-labelledby="series-title">
       <div class="section-title"><h2 id="series-title">Зависимости</h2></div>
       <form id="selection">
-        <label>Поток и получатель<select id="pair" required></select></label>
-        <label>Интервал<select id="mode"><option value="scenario">Окно сценария</option><option value="capture">Весь захват</option><option value="manual">Задать t1 и t2</option></select></label>
+        <label>Интервал отправок<select id="mode"><option value="capture">Весь прогон</option><option value="scenario">Окно сценария</option><option value="manual">Задать t1 и t2</option></select></label>
         <div id="limits" class="limits" hidden>
           <label>t1, мс<input id="t1" inputmode="decimal" value="0"></label>
           <label>t2, мс<input id="t2" inputmode="decimal"></label>
         </div>
         <button class="primary" id="calculate" type="submit">Рассчитать</button>
       </form>
+      <p class="control-note">Интервал отбирает отправки. Для всего прогона используется подтверждённая активная фаза, если она сохранена в архиве. Приём ищется до конца пригодной записи, в том числе после t2.</p>
       <p id="result-note" role="status" aria-live="polite"></p>
       <div id="plots" hidden>
-        <div class="section-title actions"><h3>Загрузка порта и доставка</h3><button id="csv" type="button">Скачать CSV</button></div>
-        <div id="chart" aria-label="Загрузка и доля доставки по частоте GOOSE"></div>
+        <div class="section-title actions">
+          <h3>Зависимости от нагрузки</h3>
+          <label class="filter-label">Ряды<select id="load-scope"><option value="pairs">По парам</option><option value="datasets">По DataSet</option></select></label>
+          <label class="filter-label">Ось X<select id="load-axis"><option value="nominal">Предложенный фон, % лимита порта</option><option value="fps">TX GOOSE, кадр/с</option><option value="offered">TX GOOSE, кбит/с</option><option value="background" disabled>Фон по счётчику генератора, кбит/с</option><option value="port-rate" data-pair-only>Весь TX выхода TAP, кбит/с</option><option value="load" data-pair-only>Загрузка выхода TAP, % лимита</option></select></label>
+          <label class="filter-label" id="load-pair">Издатель → подписчик<select id="pair" aria-controls="graph-grid rows"></select></label>
+        </div>
+        <p id="load-note" class="metric-note"></p>
+        <div id="graph-grid" class="graph-grid">
+          <figure><figcaption id="observed-caption">Доставка к концу наблюдения</figcaption><div id="plot-observed" class="plot" aria-labelledby="observed-caption"></div></figure>
+          <figure><figcaption id="loss-caption">Потери к концу наблюдения</figcaption><div id="plot-loss" class="plot" aria-labelledby="loss-caption"></div></figure>
+          <figure><figcaption id="delay-caption">Задержка p99</figcaption><div id="plot-delay" class="plot" aria-labelledby="delay-caption"></div></figure>
+          <figure><figcaption id="jitter-caption">Джиттер p99</figcaption><div id="plot-jitter" class="plot" aria-labelledby="jitter-caption"></div></figure>
+          <figure class="supplement"><figcaption><label class="filter-label">Дополнительный показатель<select id="extra-metric">
+            <option value="on_time">Доставка за 100 мс</option><option value="p50">Задержка p50</option><option value="delay_max">Максимальная задержка</option>
+            <option value="peak" data-pair-only>Пик GOOSE за 100 мс</option><option value="load" data-pair-only>Загрузка всего выхода TAP</option>
+            <option value="tt6" data-pair-only>Приём состояния TT6 за 3 мс</option>
+          </select></label></figcaption><div id="plot-extra" class="plot" aria-label="Дополнительный показатель"></div></figure>
+        </div>
+      </div>
+      <div id="datasets" class="analysis-section" hidden>
+        <div class="section-title"><h3>Сводка по DataSet</h3></div>
+        <p class="metric-note">Один TX для трёх подписчиков даёт три ожидаемые доставки. Доли в срок и к концу наблюдения считаются от одних и тех же пригодных отправок.</p>
+        <div class="table-scroll"><table class="dataset-table">
+          <thead><tr><th>Прогон</th><th>Издатель и DataSet</th><th>Публикации</th><th>Проверено пар</th><th>В срок ≤ 100 мс</th><th>К концу наблюдения</th><th>Доставлено поздно</th><th>Без RX к концу</th><th>Исключено на краях</th><th>Покрытие</th></tr></thead>
+          <tbody id="dataset-rows"></tbody>
+        </table></div>
+      </div>
+      <div id="asdr" class="analysis-section" hidden>
+        <div class="section-title"><h3>Доставка всем подписчикам · ASDR</h3></div>
+        <p class="metric-note">Одна отправка или одно применённое состояние засчитывается в срок, когда предел выполнен у каждого ожидаемого подписчика.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th>Прогон</th><th>Публикация и DataSet</th><th>Подписчики</th><th>Кадры ≤ 100 мс</th><th>Состояния ≤ 3 мс</th></tr></thead>
+          <tbody id="asdr-rows"></tbody>
+        </table></div>
+      </div>
+      <div id="chronology" class="analysis-section" hidden>
+        <div class="section-title actions">
+          <h3>Доставка и задержка по времени</h3>
+          <label class="filter-label">Прогон<select id="timeline-run" aria-controls="timeline-delivery timeline-delay"></select></label>
+          <label class="filter-label">Ряды<select id="timeline-scope"><option value="pairs">Все пары</option><option value="datasets">По DataSet</option></select></label>
+          <label class="filter-label">Доставка<select id="timeline-metric"><option value="observed">К концу наблюдения</option><option value="unseen">Без RX к концу</option><option value="on_time">За 100 мс</option></select></label>
+        </div>
+        <p class="metric-note">Возле точки указаны границы её интервала TX и размер выборки. Пустой маркер показывает частичное покрытие. Для DataSet суммируются исходы, а p99 считается по отдельным задержкам.</p>
+        <div class="graph-grid">
+          <figure><figcaption id="timeline-delivery-title">Доля доставки</figcaption><div id="timeline-delivery" class="plot" aria-labelledby="timeline-delivery-title"></div></figure>
+          <figure><figcaption id="timeline-delay-title">Задержка p99</figcaption><div id="timeline-delay" class="plot" aria-labelledby="timeline-delay-title"></div></figure>
+        </div>
       </div>
       <div id="results" hidden>
-        <div class="section-title"><h3>Данные прогонов</h3></div>
+        <div class="section-title actions"><h3>Данные по парам</h3><button id="csv" type="button">Скачать CSV</button></div>
+        <p class="metric-note">Задержка и джиттер относятся к кадрам с подтверждённым приёмом. Отправки с менее чем 100 мс наблюдения исключаются. Направления TX и RX у счётчиков TAP указаны относительно OVS. Загрузка выхода включает фон.</p>
         <div class="table-scroll"><table>
-          <thead><tr><th>Прогон</th><th>Период, мс</th><th>TX, кадр/с</th><th>До / после очереди, кбит/с</th><th>Кадры ≤ 100 мс</th><th>Состояния ≤ 3 мс</th><th>Задержка p99, мкс</th><th>Джиттер p95, мкс</th><th>Точность сценария</th><th>Артефакты</th></tr></thead>
+          <thead><tr><th>Прогон</th><th>Пара и DataSet</th><th>Период, мс</th><th>Окна TX, мс</th><th>TX GOOSE, кадр/с</th><th>GOOSE до / после очереди, кбит/с</th><th>Весь выходной TAP, % лимита<br>TX / лимит</th><th>Кадры ≤ 100 мс</th><th>Кадры к концу наблюдения</th><th>Без RX к концу</th><th>Состояния ≤ 3 мс</th><th>Задержка p99, мкс</th><th>Джиттер p99, мкс</th><th>Макс. интервал обновлений, мс</th><th>Расписание ≤ 1 мс</th><th>Качество TAP</th><th>Артефакты</th></tr></thead>
           <tbody id="rows"></tbody>
         </table></div>
       </div>

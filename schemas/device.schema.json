@@ -150,7 +150,7 @@
                 "type": "object",
                 "properties": {
                   "profile_kind": {
-                    "const": "debug"
+                    "enum": ["debug", "nps"]
                   },
                   "retransmission_intervals_ms": {
                     "type": "array",
@@ -207,7 +207,9 @@
                   "enum": [
                     "BOOLEAN",
                     "INT32",
-                    "FLOAT32"
+                    "FLOAT32",
+                    "QUALITY",
+                    "UTC_TIME"
                   ]
                 },
                 "initial": {}
@@ -270,11 +272,19 @@
                       }
                     }
                   }
+                },
+                {
+                  "if": { "properties": { "type": { "const": "QUALITY" } } },
+                  "then": { "properties": { "initial": {"type": "integer", "minimum": 0, "maximum": 8191} } }
+                },
+                {
+                  "if": { "properties": { "type": { "const": "UTC_TIME" } } },
+                  "then": { "properties": { "initial": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9A-Fa-f]{16}$"} } }
                 }
               ]
             },
             "minItems": 1,
-            "maxItems": 64
+            "maxItems": 128
           }
         },
         "required": [
@@ -366,7 +376,7 @@
                 "type": "object",
                 "properties": {
                   "profile_kind": {
-                    "const": "debug"
+                    "enum": ["debug", "nps"]
                   },
                   "retransmission_intervals_ms": {
                     "type": "array",
@@ -423,7 +433,9 @@
                   "enum": [
                     "BOOLEAN",
                     "INT32",
-                    "FLOAT32"
+                    "FLOAT32",
+                    "QUALITY",
+                    "UTC_TIME"
                   ]
                 },
                 "initial": {}
@@ -486,11 +498,19 @@
                       }
                     }
                   }
+                },
+                {
+                  "if": { "properties": { "type": { "const": "QUALITY" } } },
+                  "then": { "properties": { "initial": {"type": "integer", "minimum": 0, "maximum": 8191} } }
+                },
+                {
+                  "if": { "properties": { "type": { "const": "UTC_TIME" } } },
+                  "then": { "properties": { "initial": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9A-Fa-f]{16}$"} } }
                 }
               ]
             },
             "minItems": 1,
-            "maxItems": 64
+            "maxItems": 128
           }
         },
         "required": [

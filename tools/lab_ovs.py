@@ -1,5 +1,6 @@
 """Read and update the OVS bridge used by the isolated lab project."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -11,6 +12,7 @@ from live_link_probe import remote_run
 
 
 MODES = {"access", "trunk", "native-tagged", "native-untagged"}
+PRIORITY_TAGS = {"never", "if-nonzero", "always"}
 MIRROR_NAME = "goose-panel"
 MIRROR_OWNER = "gns3-lab-panel"
 TAP_NAME = re.compile(r"tap-[a-z0-9][a-z0-9_-]{0,10}")
@@ -18,6 +20,31 @@ TAP_NAME = re.compile(r"tap-[a-z0-9][a-z0-9_-]{0,10}")
 
 def ovs(*args):
     return remote_run(["sudo", "-n", "ovs-vsctl", "--timeout=5", *args])
+
+
+@contextmanager
+def bridge_lock(bridge):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", bridge):
+        raise ValueError("Некорректное имя моста OVS.")
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    path = f"/tmp/goose-lab-qos-{bridge}.lock"
+    # Linux flock on the local filesystem needs no writes. Open an existing
+    # inode without O_CREAT so a root CLI can share the panel user's /tmp lock.
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            fd = os.open(path, flags)
+    with os.fdopen(fd, "r") as lock:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f"{bridge}: дождитесь окончания прогона или настройки моста OVS.") from None
+        yield
 
 
 def ensure_tap(bridge, name):
@@ -92,7 +119,8 @@ class Snapshot:
 def read_bridge(name):
     bridge = rows("Bridge", ("_uuid", "ports", "mirrors"), [name])[0]
     ports = {row["name"]: row for row in rows(
-        "Port", ("_uuid", "name", "tag", "trunks", "vlan_mode", "interfaces"), members(bridge["ports"]))
+        "Port", ("_uuid", "name", "tag", "trunks", "vlan_mode", "interfaces", "other_config"),
+        members(bridge["ports"]))
         if row["name"] != name}
     interfaces = {row["_uuid"]: row for row in rows(
         "Interface", ("_uuid", "ingress_policing_rate", "ingress_policing_burst"),
@@ -122,6 +150,7 @@ def read_bridge(name):
         iface = interfaces.get(group[0]) if len(group) == 1 else None
         config["ports"][port_name] = {
             "mode": mode, "tag": tag, "trunks": sorted(members(port["trunks"])),
+            "priority_tags": port["other_config"].get("priority-tags", "never"),
             "rate": iface["ingress_policing_rate"] if iface else None,
             "burst": iface["ingress_policing_burst"] if iface else None,
         }
@@ -146,7 +175,7 @@ def validate_config(config, current):
         before = current["ports"][name]
         if port == before:
             continue
-        if not isinstance(port, dict) or set(port) != set(before):
+        if not isinstance(port, dict) or set(port) not in (set(before), set(before) - {"priority_tags"}):
             return [f"{name}: неполная конфигурация порта."]
         mode, tag, trunks = port["mode"], port["tag"], port["trunks"]
         if not isinstance(mode, str) or mode not in MODES:
@@ -157,6 +186,9 @@ def validate_config(config, current):
             return [f"{name}: список trunk должен содержать уникальные VID от 0 до 4094."]
         if mode == "access" and trunks:
             return [f"{name}: список trunk должен быть пустым в access."]
+        priority_tags = port.get("priority_tags", before.get("priority_tags", "never"))
+        if not isinstance(priority_tags, str) or priority_tags not in PRIORITY_TAGS:
+            return [f"{name}: выберите режим вывода priority-tagged кадров."]
         for key in ("rate", "burst"):
             value = port[key]
             if before[key] is None and value is None:
@@ -194,6 +226,11 @@ def apply_bridge(snapshot, desired):
                             "tag=" + as_set(members(record["tag"])), "trunks=" + as_set(members(record["trunks"])),
                             "--", "set", "Port", record["_uuid"], "vlan_mode=" + port["mode"],
                             "tag=" + as_set(members(port["tag"])), "trunks=" + as_set(port["trunks"])))
+        if port.get("priority_tags", before["priority_tags"]) != before["priority_tags"]:
+            other = record["other_config"]
+            current = ",".join(f"{json.dumps(key)}={json.dumps(value)}" for key, value in sorted(other.items()))
+            changes.extend(("--", "wait-until", "Port", record["_uuid"], "other_config={" + current + "}",
+                            "--", "set", "Port", record["_uuid"], f"other_config:priority-tags={port['priority_tags']}"))
         if any(port[key] != before[key] for key in ("rate", "burst")):
             iface = optional(record["interfaces"])
             changes.extend(("--", "wait-until", "Interface", iface,

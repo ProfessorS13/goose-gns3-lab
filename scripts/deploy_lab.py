@@ -3,7 +3,6 @@
 import argparse
 from ctypes.util import find_library
 import hashlib
-import html
 import ipaddress
 import json
 import os
@@ -15,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -143,35 +143,151 @@ def bind_topology(args):
     return project, bridge, switch["node_id"], [tap for tap in taps if tap not in dynamic]
 
 
-def web_assets(web, panel_url):
-    index = web / "index.html"
-    content = index.read_text(encoding="utf-8")
-    backup = INSTALL / "original-index.html"
-    if not backup.exists():
-        shutil.copyfile(index, backup)
-    revisions = {}
-    for file in ("panel.js", "panel.css"):
-        data = (INSTALL / "assets/panel" / file).read_bytes()
-        if file == "panel.css":
-            data += b"\n" + (INSTALL / "assets/offline-review.css").read_bytes()
-        revisions[file] = hashlib.sha256(data).hexdigest()[:12]
-        (web / ("gns3-lab-" + file)).write_bytes(data)
-    content = re.sub(r'<link[^>]*href="/static/web-ui/gns3-lab-panel\.css(?:\?[^"]*)?"[^>]*>', "", content)
-    content = re.sub(r'<script[^>]*src="/static/web-ui/gns3-lab-panel\.js(?:\?[^"]*)?"[^>]*></script>', "", content)
-    asset_tags = (
-        f'<link rel="stylesheet" href="/static/web-ui/gns3-lab-panel.css?v={revisions["panel.css"]}">'
-        f'<script defer src="/static/web-ui/gns3-lab-panel.js?v={revisions["panel.js"]}" '
-        f'data-panel-api="{html.escape(panel_url, quote=True)}"></script>'
-    )
-    index.write_text(content.replace("</body>", asset_tags + "</body>"), encoding="utf-8")
+def install_web_extension(web, args):
+    scripts = INSTALL / "scripts"
+    result = run(args.gns3_python, scripts / "install_gns3_web_ingress.py", "--origin", args.origin,
+                 "--port", str(args.port), capture=True)
+    print(result, flush=True)
+    run(sys.executable, scripts / "install_gns3_web_assets.py", "--web-root", web, "--root", INSTALL)
+
+
+def web_environment(args):
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", args.user):
+        raise ValueError("Invalid service account name.")
+    home = Path(pwd.getpwnam(args.user).pw_dir)
+    if args.gns3_python is None:
+        args.gns3_python = home / ".venv/gns3server-venv/bin/python"
+    args.gns3_python = args.gns3_python.absolute()
+    packages = Path(run("runuser", "-u", args.user, "--", args.gns3_python, "-I", "-B", "-c",
+                        "from importlib.metadata import version; import pathlib, gns3server.web; "
+                        "assert version('gns3-server') == '2.2.61', 'GOOSE Web requires GNS3 2.2.61'; "
+                        "print(pathlib.Path(gns3server.web.__file__).resolve().parent)", capture=True))
+    web = args.web_root or packages.parent / "static/web-ui"
+    if (web / "index.html").read_text(encoding="utf-8").count("</body>") != 1:
+        raise ValueError("Unexpected GNS3 Web index.html")
+    return home, web.resolve(), packages
+
+
+def panel_command(args, python):
+    return [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE, "--gns3", args.gns3,
+            "--origin", args.origin, "--listen", args.listen, "--port", args.port]
+
+
+def install_panel_unit(args, python):
+    unit = "gns3-lab-panel.service"
+    if not (UNITS / unit).exists():
+        override(unit, panel_command(args, python), args.user)
+        shutil.copyfile(INSTALL / "scripts" / unit, UNITS / unit)
+    return unit
+
+
+def web_catalog_status(args):
+    request = Request(args.gns3 + "/goose-lab/panel/projects", headers={"Host": urlsplit(args.origin).netloc})
+    try:
+        with urlopen(request, timeout=3) as response:
+            return "ready" if isinstance(json.load(response).get("projects"), list) else "unavailable"
+    except HTTPError as error:
+        return "missing" if error.code == 404 else "unavailable"
+    except (OSError, ValueError, AttributeError):
+        return "unavailable"
+
+
+def web_application(args, web, package):
+    from install_gns3_web_assets import STAND_COMPONENTS, install as install_assets
+    from install_gns3_web_ingress import atomic_write, installation_files
+
+    if str(args.listen) != "127.0.0.1":
+        raise ValueError("GNS3 Web forwards the API to --listen 127.0.0.1.")
+    unit = "gns3-lab-panel.service"
+    marker = INSTALL / "web-app-installation.json"
+    if INSTALL.is_symlink() or marker.is_symlink():
+        raise ValueError(f"Unexpected installation location: {INSTALL}")
+    settings = {"format": 1, "origin": args.origin, "gns3": args.gns3, "user": args.user,
+                "port": args.port, "python": str(args.gns3_python), "web": str(web)}
+    if marker.is_file():
+        if json.loads(marker.read_text(encoding="utf-8")) != settings:
+            raise ValueError("The installed GNS3 Web service uses different settings. Use its original arguments.")
+        system_unit = UNITS / unit
+        overrides = UNITS / (unit + ".d")
+        if system_unit.exists():
+            override_path = overrides / "deployment.conf"
+            if (system_unit.is_symlink() or system_unit.read_bytes() != (SOURCE / "scripts" / unit).read_bytes()
+                    or not override_path.is_file() or override_path.is_symlink()
+                    or override_path.read_text(encoding="utf-8") != override_settings(panel_command(args, args.gns3_python), args.user)
+                    or set(overrides.glob("*.conf")) != {override_path}):
+                raise ValueError("The GNS3 panel systemd definition differs from its web-only installation.")
+    else:
+        previous = subprocess.run(["systemctl", "show", unit, "--property=LoadState", "--value"],
+                                  capture_output=True, text=True)
+        if (previous.returncode not in (0, 4) or previous.stdout.strip() != "not-found"
+                or (UNITS / (unit + ".d")).exists() or (INSTALL.is_dir() and any(INSTALL.iterdir()))):
+            raise ValueError("An existing lab installation owns the panel. Use its project deployment or migration procedure.")
+    if (any((INSTALL / "configs/projects.d").glob("*.json"))
+            or (INSTALL / "configs/web-provisioning.json").exists()):
+        raise ValueError("This installation now manages OVS projects. Use its project deployment procedure.")
+
+    files = installation_files(package, SOURCE / "tools/gns3_web_ingress.py", args.origin, args.port)
+    pending = any(not path.is_file() or path.read_bytes() != data for path, data, _mode in files[1:])
+    projects = api(args.gns3, "projects")
+    if (pending or web_catalog_status(args) == "missing") and any(row["status"] != "closed" for row in projects):
+        raise ValueError("Close the open GNS3 projects before activating new Web routes. GNS3 was not restarted.")
+
+    manifest = json.loads((SOURCE / "RELEASE_MANIFEST.json").read_text(encoding="utf-8"))
+    assets = ("assets/panel/", "assets/prp-panel/", "assets/hsr-panel/", "assets/series-review/")
+    paths = [row for row in manifest["files"] if row["path"].startswith((*assets, "schemas/", "configs/switches/"))
+             or row["path"] in ("assets/offline-review.css", "deps/libiec61850.commit", "scripts/" + unit)
+             or Path(row["path"]).parent == Path("tools") and row["path"].endswith(".py")]
+    required = {"assets/panel/application.js", "assets/panel/application.css", "tools/lab_catalog.py",
+                "tools/gns3_redundancy_web.py", "tools/lab_panel.py", "tools/stand_console.py", "scripts/" + unit}
+    required.update(f"assets/panel/{part}.{ext}" for part in STAND_COMPONENTS for ext in ("js", "css"))
+    missing = required.difference(row["path"] for row in paths)
+    if missing:
+        raise ValueError(f"Web release manifest is incomplete: {', '.join(sorted(missing))}")
+    for row in paths:
+        target = INSTALL / row["path"]
+        if (marker.exists() and target.is_file() and not row["path"].startswith("assets/")
+                and hashlib.sha256(target.read_bytes()).hexdigest() != row["sha256"]):
+            raise ValueError(f"Different installed backend file {target}. Upgrade the service during maintenance.")
+    run("runuser", "-u", args.user, "--", args.gns3_python, "-I", "-B", "-c", "from jsonschema import Draft202012Validator")
+    if args.check:
+        print("DEPLOY_PREFLIGHT_OK web-app")
+        return
+
+    INSTALL.mkdir(parents=True, exist_ok=True)
+    write_profile(marker, settings)
+    for row in paths:
+        target = INSTALL / row["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(target, (SOURCE / row["path"]).read_bytes())
+    run("runuser", "-u", args.user, "--", args.gns3_python, "-I", "-B", "-c",
+        "import sys; sys.path.insert(0,sys.argv[1]); import lab_panel", str(INSTALL / "tools"))
+    for path, data, mode in files:
+        atomic_write(path, data, mode)
+    install_assets(web, INSTALL)
+    install_panel_unit(args, args.gns3_python)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", unit)
+    if pending or web_catalog_status(args) == "missing":
+        if any(row["status"] != "closed" for row in api(args.gns3, "projects")):
+            raise ValueError("Web files installed. A project was opened. Activate the routes when projects are closed.")
+        run("systemctl", "restart", "gns3.service")
+        run("systemctl", "start", unit)
+    for _ in range(20):
+        if web_catalog_status(args) == "ready":
+            print(f"GNS3_WEB={args.origin}/static/web-ui/bundled")
+            return
+        time.sleep(0.5)
+    raise ValueError("The public GOOSE Lab project catalogue did not respond. Check the GNS3 and panel services.")
+
+
+def override_settings(command, user, dependencies=""):
+    return dependencies + "[Service]\nExecStart=\nExecStart=" + shlex.join(map(str, command)) + f"\nUser={user}\n"
 
 
 def override(unit, command, user, dependencies=""):
     folder = UNITS / (unit + ".d")
     folder.mkdir(exist_ok=True)
-    (folder / "deployment.conf").write_text(
-        dependencies + "[Service]\nExecStart=\nExecStart=" + shlex.join(map(str, command)) +
-        f"\nUser={user}\n", encoding="utf-8")
+    (folder / "deployment.conf").write_text(override_settings(command, user, dependencies), encoding="utf-8")
 
 
 def install_project_runtime(project, config, image, user, gns3):
@@ -305,17 +421,10 @@ def install_services(args, web, image, project, bridge, switch, taps):
     if not python.exists():
         run(sys.executable, "-m", "venv", INSTALL / "venv")
     run(python, "-m", "pip", "install", "-r", INSTALL / "requirements.txt")
-    panel_unit = "gns3-lab-panel.service"
-    config, binary = register_project(args, image, project, bridge, switch, taps)
+    register_project(args, image, project, bridge, switch, taps)
     install_web_provisioning(args.user, args.gns3, image)
-    if not (UNITS / panel_unit).exists():
-        shutil.copyfile(INSTALL / "scripts" / panel_unit, UNITS / panel_unit)
-        override(panel_unit, [python, INSTALL / "tools/lab_panel.py", "--root", INSTALL, "--state", STATE,
-                              "--autostart-config", config, "--image", image, "--runtime-binary", binary,
-                              "--project", project, "--ovs-node", switch, "--bridge", bridge,
-                              "--gns3", args.gns3, "--origin", args.origin,
-                              "--listen", args.listen, "--port", args.port], args.user)
-    web_assets(web, args.panel_url)
+    panel_unit = install_panel_unit(args, python)
+    install_web_extension(web, args)
     run("systemctl", "daemon-reload")
     run("systemctl", "enable", panel_unit)
     run("systemctl", "restart", panel_unit)
@@ -335,6 +444,7 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--create", metavar="NAME", help="create a new isolated three-device topology")
     target.add_argument("--project", type=UUID, help="bind an existing OVS topology")
+    target.add_argument("--web-app", action="store_true", help="install the GNS3 Web application without an OVS project")
     target.add_argument("--network", nargs="+", help=argparse.SUPPRESS)
     target.add_argument("--web-activate", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--network-project", type=UUID, help=argparse.SUPPRESS)
@@ -347,6 +457,7 @@ def main():
     parser.add_argument("--port", type=int, default=8089)
     parser.add_argument("--user", default="gns3", help="existing service account")
     parser.add_argument("--web-root", type=Path, help="directory containing GNS3 Web index.html")
+    parser.add_argument("--gns3-python", type=Path, help="Python interpreter of the GNS3 server")
     parser.add_argument("--symbols-dir", type=Path, help="GNS3 custom symbols directory")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--check", action="store_true", help="check prerequisites without changing the VM")
@@ -366,7 +477,19 @@ def main():
             if args.network_project:
                 taps.extend(tap for tap, entry in managed_taps(args.network_project, bridge).items()
                             if not entry.get("deleting"))
+                sys.path.insert(0, str(SOURCE / "tools"))
+                from nps_cascade_transit import ENDS, PROJECT
+                if args.network_project == PROJECT:
+                    result = run("runuser", "-u", args.user, "--", sys.executable,
+                                 SOURCE / "tools/nps_cascade_transit.py", "restore-direct",
+                                 "--project", PROJECT, capture=True)
+                    if json.loads(result)["mode"] == "direct_veth":
+                        retired = {old for old, _, _ in ENDS}
+                        taps = [tap for tap in taps if tap not in retired]
             network(bridge, taps, args.user)
+            if args.network_project and taps:
+                run("runuser", "-u", args.user, "--", sys.executable, SOURCE / "tools/ovs_tc.py", "restore",
+                    "--bridge", bridge, "--managed-taps", *taps)
             return
         if args.bridge and not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", args.bridge):
             raise ValueError("Invalid Linux bridge name.")
@@ -374,7 +497,14 @@ def main():
             raise ValueError("Invalid panel port.")
         if SOURCE == INSTALL:
             raise ValueError("Run from a fresh checkout separate from /opt/gns3-lab-panel.")
-        run(sys.executable, SOURCE / "tools/verify_release.py")
+        run(sys.executable, "-B", SOURCE / "tools/verify_release.py")
+        if args.web_app:
+            if args.bridge or args.ovs_node or args.skip_build or args.symbols_dir or args.network_project:
+                raise ValueError("Project, device and network options are not used with --web-app.")
+            run("systemctl", "is-active", "gns3.service")
+            _, web, package = web_environment(args)
+            web_application(args, web, package)
+            return
         for command in ("docker", "ip", "tc", "ethtool", "ovs-vsctl", "dumpcap", "tshark", "systemctl", "runuser", "sudo"):
             if not shutil.which(command):
                 raise ValueError(f"Required command unavailable: {command}")
@@ -385,17 +515,7 @@ def main():
         run("runuser", "-u", args.user, "--", "sudo", "-n", "ovs-vsctl", "list-br")
         run("runuser", "-u", args.user, "--", "sudo", "-n", "dumpcap", "-D", capture=True)
         api(args.gns3, "version")
-        if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", args.user):
-            raise ValueError("Invalid service account name.")
-        home = Path(pwd.getpwnam(args.user).pw_dir)
-        web = args.web_root
-        if web is None:
-            matches = sorted(home.glob(".venv/gns3server-venv/lib/python*/site-packages/gns3server/static/web-ui"))
-            if len(matches) != 1:
-                raise ValueError("Supply --web-root pointing to GNS3 Web index.html.")
-            web = matches[0]
-        if (web / "index.html").read_text(encoding="utf-8").count("</body>") != 1:
-            raise ValueError("Unexpected GNS3 Web index.html")
+        home, web, _ = web_environment(args)
         if args.project:
             topology = bind_topology(args)
         if args.check:
@@ -416,7 +536,7 @@ def main():
         install_services(args, web, image, *topology)
         project = topology[0]
         print(f"GNS3_WEB={args.origin}/static/web-ui/server/1/project/{project}")
-        print(f"GOOSE_METRICS={args.panel_url}/panel/{project}/metrics")
+        print(f"GOOSE_METRICS={args.origin}/goose-lab/panel/{project}/metrics")
         print("Open the project and start the GNS3 nodes to begin the exchange.")
     except (OSError, KeyError, ValueError, subprocess.CalledProcessError, URLError) as error:
         parser.exit(1, f"DEPLOY_ERROR: {error}\n")

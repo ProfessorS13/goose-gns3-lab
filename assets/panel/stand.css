@@ -1,0 +1,67 @@
+/* Keep the engineering workspace independent of GNS3 canvas styles. */
+.gp-workspace-page.gs-page { padding:0; overflow:hidden; background:#edf2f5; }
+.gs-shell,.gs-dialog,.gs-dock { color:#1b3444; font:14px/1.45 "Segoe UI",Roboto,sans-serif; font-variant-numeric:tabular-nums; }
+.gs-shell { display:grid; height:100%; min-height:0; grid-template-columns:27% minmax(0,1fr); }
+.gs-shell *,.gs-dialog *,.gs-dock * {box-sizing:border-box;}
+.gs-shell [hidden],.gs-dialog [hidden],.gs-dock [hidden] {display:none!important;}
+.gs-tree { min-width:0; padding:24px 16px; overflow:auto; border-right:1px solid #c5d3dc; background:#f6f9fa; }
+.gs-tree h2 { font-size:20px; margin:0 12px 24px; font-weight:650; }
+.gs-tree h3 { margin:19px 12px 6px; color:#526776; font-weight:650; letter-spacing:.025em; font-size:13px; }
+.gs-tree-entry,.gs-toggle,.gs-tab { border:0; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.gs-ifname { color:#526776; font-weight:normal; }
+.gs-disclosure > summary { cursor:pointer; padding:6px 0; font-weight:600; }
+.gs-tree-entry { min-height:39px; min-width:0; width:100%; display:flex; align-items:center; justify-content:space-between;
+  gap:8px; padding:6px 12px; text-align:left; border-radius:5px; }
+.gs-tree-entry span { overflow-wrap:anywhere; }
+.gs-tree-entry:hover,.gs-toggle:hover {background:#e8eff2;}
+.gs-tree-entry[aria-current="true"] { background:#d8eceb; color:#124d52; box-shadow:inset 3px 0 #147d78; }
+.gs-tree-entry.gs-port {padding-left:42px;font-size:13px;}
+.gs-badge {white-space:nowrap; font-size:12px; color:#486171;}
+.gs-common .gs-badge,.gs-ok .gs-badge {color:#185b4f;}
+.gs-tree-entry.gs-drift .gs-badge {color:#a03928;}
+.gs-tree-entry.gs-exception .gs-badge {color:#855c0d;}
+.gs-bridge-row {display:flex;align-items:center;}
+.gs-toggle {min-width:28px; min-height:36px;border-radius:4px;}
+.gs-work { min-width:0; min-height:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto; background:white;}
+.gs-header {display:flex; align-items:center; justify-content:space-between; gap:20px; padding:22px 30px 16px;}
+.gs-header h1 {margin:0; font-size:clamp(23px,1.65vw,31px); font-weight:650;line-height:1.2;overflow-wrap:anywhere;}
+.gs-tabs {display:flex;gap:12px;border-bottom:1px solid #c8d5db;padding:0 30px;align-items:stretch;}
+.gs-tab {border-bottom:3px solid transparent;padding:8px 3px 10px;}
+.gs-tab[aria-current="page"] {color:#086459;border-bottom-color:#167b72;font-weight:650;}
+.gs-content {grid-row:4;min-height:0;min-width:0;overflow:auto;padding:21px 30px;scrollbar-gutter:stable;}
+.gs-banners {max-height:160px;overflow:auto;}
+.gs-banners:not(:empty) {padding:0 30px 8px;}
+.gs-warn,.gs-error,.gs-success { display:block;margin:4px 0;padding:9px 12px;border:1px solid;border-radius:5px;white-space:pre-wrap;overflow-wrap:anywhere;}
+.gs-warn {background:#fff6dd;color:#704b08;border-color:#e5c779;}
+.gs-error {background:#fff0eb;color:#892f20;border-color:#e4b7aa;}
+.gs-success {background:#eaf6ee;color:#215c42;border-color:#a6cfb2;}
+.gs-issue {display:block;border:0;background:transparent;color:inherit;text-decoration:underline;cursor:pointer;text-align:left;}
+.gs-footer { grid-row:5;display:flex;align-items:center;gap:9px;padding:12px 30px;min-height:66px;background:#f8fafb;border-top:1px solid #c5d4dd;}
+.gs-foot-info {display:flex;align-items:flex-start;flex-direction:column;gap:2px;margin-right:auto;}
+.gs-foot-info span {color:#526b78;font-size:12px;}
+.gs-action,.gs-primary,.gs-dock button {min-height:34px;padding:6px 14px;border:1px solid #aebfc8;border-radius:5px;background:white;color:#21485b;font:inherit;cursor:pointer;}
+.gs-primary {background:#126859;border-color:#126859;color:white;font-weight:600;}
+.gs-shell button:disabled,.gs-dialog button:disabled {opacity:.5;cursor:default;}
+.gs-shell :focus-visible,.gs-dialog :focus-visible,.gs-dock :focus-visible {outline:2px solid #08786d;outline-offset:2px;}
+.gs-dialog {min-width:min(620px,90vw);width:max-content;max-width:min(980px,94vw);max-height:86vh;overflow:auto;
+  padding:22px;border:1px solid #8da7b5;border-radius:9px;background:white;box-shadow:0 12px 70px #112c4055;}
+.gs-dialog::backdrop {background:#182f3f55;}
+.gs-dialog header,.gs-dialog-actions {display:flex;align-items:center;justify-content:space-between;gap:16px;}
+.gs-dialog header h2 {margin:0;font-size:21px;}
+.gs-dialog header {margin-bottom:14px;}
+.gs-dialog-actions {justify-content:flex-end;margin-top:18px;}
+.gs-diff {width:100%;border-collapse:collapse;margin:10px 0 16px;}
+.gs-diff td,.gs-diff th {border-bottom:1px solid #d5e0e5;padding:7px 10px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;}
+.gs-diff th {background:#edf4f6;}
+.gs-dialog pre {max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;}
+.gs-overwrite {display:flex;gap:8px;align-items:center;padding:8px 0 12px;}
+.gs-dock {position:fixed;top:118px;bottom:auto;right:12px;z-index:1101;max-height:calc(100vh - 135px);
+  overflow:auto;width:min(385px,calc(100vw - 24px));padding:16px;background:#fff;border:1px solid #9db1bd;border-radius:7px;box-shadow:0 4px 18px #1836482e;}
+.gs-dock h2 {font-size:20px;}
+.gs-dock button {margin-top:5px;}
+.gs-dock .gs-object-facts {grid-template-columns:minmax(76px,.8fr) minmax(0,1.2fr);}
+.gs-dock table {width:100%;border-collapse:collapse;}
+.gs-dock td,.gs-dock th {padding:5px 3px;border-bottom:1px solid #dae3e7;text-align:left;overflow-wrap:anywhere;}
+.gs-object :is(input,select,textarea) {color:#193849;background:white;border:1px solid #9bb1bd;border-radius:4px;padding:5px 7px;font:inherit;}
+.gs-object .gp-field,.gs-object label {color:#244659;}
+.gs-object .gp-muted {color:#496372;}

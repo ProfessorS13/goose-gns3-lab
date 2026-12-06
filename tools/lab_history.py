@@ -11,8 +11,10 @@ import tempfile
 from uuid import UUID
 from zipfile import BadZipFile, ZipFile
 
-from scenario_delivery import FORMAT as SCENARIO_DELIVERY_FORMAT
+from dataset_summary import ASDR_METHOD
+from scenario_delivery import FORMAT as SCENARIO_DELIVERY_FORMAT, from_archive
 from lab_metrics import VM_RESOURCES
+from mandatory_checks import TAP_METHOD, TT6_METHOD, mandatory_checks
 
 
 TOKEN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
@@ -177,7 +179,11 @@ class ScenarioHistory:
     def details(self, identifier):
         status = self.run(identifier)
         result = {"run": status}
+        if status.get("mode") != "manual":
+            result["mandatory_checks"] = mandatory_checks(None, None)
         if not status.get("archive"):
+            if status.get("mandatory_checks"):
+                result["mandatory_checks"] = status["mandatory_checks"]
             return result
         try:
             with ZipFile(self.path / (status["id"] + ".zip")) as package:
@@ -210,6 +216,8 @@ class ScenarioHistory:
                     return [json.loads(line) for line in text.splitlines()] if text else []
 
                 timing = parsed("timing.json")
+                if status.get("mode") != "manual":
+                    result["mandatory_checks"] = mandatory_checks(timing, None)
                 plan = next((row for row in lines("plan.jsonl") if row["event"] == "plan_ready"), None)
                 if timing and plan:
                     if timing["id"] != plan["id"]:
@@ -262,6 +270,21 @@ class ScenarioHistory:
                                     and delivery["pcapng_sha256"] != entries["capture.pcapng"]["sha256"])):
                             raise ValueError("Отчёт о доставке не соответствует архиву.")
                         result["delivery"] = delivery
+                    if status.get("mode") != "manual":
+                        if ("capture.pcapng" in entries
+                                and (not delivery or not delivery.get("pcapng_sha256")
+                                     or delivery.get("tap_method") != TAP_METHOD
+                                     or (delivery.get("asdr") or {}).get("method") != ASDR_METHOD
+                                     or ("tap-counters.json" in entries and "link_utilization" not in delivery)
+                                     or ("traffic-phases.json" in entries and "traffic_phases" not in delivery)
+                                     or any((pair.get("tap_delivery") or {}).get("quality_ok")
+                                            and not {"delivery_observed_ratio", "rx_followup_min_ms"}
+                                            <= pair["tap_delivery"].keys()
+                                            for pair in delivery.get("pairs", ()))
+                                     or (timing and delivery.get("tt6_method") != TT6_METHOD))):
+                            delivery = from_archive(self.path / (status["id"] + ".zip"))
+                            result["delivery"] = delivery
+                        result["mandatory_checks"] = mandatory_checks(timing, delivery)
                 except (BadZipFile, KeyError, OSError, TypeError, ValueError) as error:
                     result["delivery_error"] = str(error)
         except (BadZipFile, KeyError, OSError, TypeError, ValueError) as error:

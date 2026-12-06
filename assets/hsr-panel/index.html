@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>goose-hsr-dev · Прогоны HSR</title>
+  <link rel="stylesheet" href="./app.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="header-content">
+      <span class="project-name">goose-hsr-dev</span>
+      <a id="project" hidden target="_blank" rel="noopener">Открыть схему в GNS3</a>
+    </div>
+  </header>
+  <main>
+    <h1>Прогоны HSR</h1>
+    <section class="surface" aria-labelledby="run-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="run-title">Испытание кольца</h2>
+          <p>15 изменений DataSet, поочерёдное отключение связей A и B. Без фоновой нагрузки.</p>
+          <p class="muted">После последнего изменения 30 с работы и 5 с дозаписи.</p>
+        </div>
+      </div>
+      <div class="form-actions">
+        <button id="start" class="primary" disabled>Запустить сценарий</button>
+        <button id="stop" disabled>Остановить</button>
+        <p id="run-status" class="muted" role="status">Получаем состояние проекта.</p>
+      </div>
+      <p class="error" id="error" role="alert" hidden></p>
+    </section>
+    <section class="surface" aria-labelledby="links-title">
+      <h2 id="links-title">Связи GNS3</h2>
+      <p id="nodes" class="muted"></p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Линия</th><th scope="col">Первый узел</th><th scope="col">Второй узел</th><th scope="col">Состояние GNS3</th></tr></thead>
+          <tbody id="links"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="surface" aria-labelledby="metrics-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="metrics-title">Доставка по УСО и фазам</h2>
+          <p id="metrics-note" class="muted">Показатели появятся после первого завершённого прогона.</p>
+        </div>
+      </div>
+      <div class="table-scroll" id="metric-table" hidden>
+        <table>
+          <thead><tr><th scope="col">Фаза</th><th scope="col">УСО</th><th scope="col">Доставка, %</th><th scope="col">Потери, %</th><th scope="col">Потеряно</th><th scope="col">Не определено</th><th scope="col">Задержка p99, мс</th><th scope="col">Джиттер p99, мс</th><th scope="col">Дубли RX</th></tr></thead>
+          <tbody id="metrics"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="surface" aria-labelledby="history-title">
+      <h2 id="history-title">История прогонов</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col">Начало</th><th scope="col">Состояние</th><th scope="col">Показатели</th><th scope="col">Архив</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

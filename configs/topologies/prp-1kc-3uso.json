@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "topology_id": "prp-1kc-3uso",
+  "publication": "kc01.commands",
+  "publisher": "kc-01",
+  "subscribers": ["uso-01", "uso-02", "uso-03"],
+  "lanes": {
+    "A": {"switch": "OVS-LAN-A", "adapter": 0, "interface": "eth0"},
+    "B": {"switch": "OVS-LAN-B", "adapter": 1, "interface": "eth1"}
+  },
+  "logical_interface": "prp0"
+}

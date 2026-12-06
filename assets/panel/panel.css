@@ -1,9 +1,10 @@
-body:has(svg#map) button.pan-button { display: none; }
-html:not([style*="crosshair"]) body:has(button.selection-button.mat-primary):not(:has(button[mattooltip="Add a link"].mat-primary)) svg#map > rect {
+body:not(.gp-native-gns3):has(svg#map) button.pan-button { display: none; }
+html:not([style*="crosshair"]) body:not(.gp-native-gns3):has(button.selection-button.mat-primary):not(:has(button[mattooltip="Add a link"].mat-primary)) svg#map > rect {
   cursor: grab;
 }
 svg#map.gp-grabbing, svg#map.gp-grabbing * { cursor: grabbing !important; }
 .gp-link-label, .gp-link-label * { pointer-events: none; }
+.gp-kernel-link, .gp-kernel-link * { pointer-events: none; }
 .gp-link-hit {
   fill: none; stroke: transparent; stroke-width: 18px; stroke-linecap: round;
   vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer;
@@ -189,6 +190,14 @@ body:not(:has(button[mattooltip="Add a link"].mat-primary)) svg.gp-compact g.lin
   background: #fff; color: #182737; border: 1px solid #bdccdb; border-radius: 8px; font: 12px/1.45 Consolas, monospace; }
 .gp-actions { display: flex; gap: 8px; margin-top: 11px; flex-wrap: wrap; }
 .gp-form-fields { display: grid; gap: 8px; }
+.gp-pcp-grid { display: grid; gap: 3px; }
+.gp-pcp-grid > .gp-field { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(70px, 1fr); align-items: center; padding: 3px 6px; }
+.gp-pcp-grid [data-traffic="goose"] { border-inline-start: 4px solid #18864c; }
+.gp-pcp-grid [data-traffic="background"] { border-inline-start: 4px solid #6983a1; }
+.gp-qos-timing { margin: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.gp-project-qos { min-width: 0; }
+.gp-project-qos .gp-qos-matrix { table-layout: fixed; }
+.gp-qos-exception { display: block; padding: 2px 6px; border-inline-start: 3px solid #ad7727; font-weight: 600; }
 .gp-field { display: flex; gap: 4px; flex-direction: column; }
 .gp-field:has(input[type="checkbox"]) { flex-direction: row-reverse; justify-content: start; align-items: center; gap: 7px; }
 .gp-field input:not([type="checkbox"]), .gp-field select {
@@ -226,6 +235,8 @@ select.gp-select:focus-visible { outline: 2px solid #2266c2; outline-offset: 2px
 .gp-disclosure > summary { cursor: pointer; padding: 3px 0; font-size: 13px; font-weight: 600; }
 .gp-disclosure[open] > summary { margin-bottom: 8px; }
 .gp-disclosure > .gp-queue-stats { margin: 6px 0; }
+.gp-ets-band { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 6px; }
+.gp-ets-band > strong { grid-column: 1 / -1; font-size: 12px; }
 .gp-ovs-template { margin-bottom: 12px; }
 .gp-queue-stats :is(th, td) { padding: 4px 3px; }
 .gp-queue-stats :is(th, td):not(:first-child) { text-align: right; }

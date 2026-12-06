@@ -116,58 +116,98 @@ def frame_groups(source, interfaces, indexes, macs, timeout, frame_numbers=None)
 
 def percentiles(samples, ranks):
     ordered = sorted(samples)
-    return {f"p{rank}_us": ordered[(rank * len(ordered) + 99) // 100 - 1] / 1000
+    return {f"p{rank}_us": ordered[(int(rank * 10) * len(ordered) + 999) // 1000 - 1] / 1000
             if ordered else None for rank in ranks}
 
 
+def possible_queued_before_capture(key, first_key):
+    if not (isinstance(key, tuple) and isinstance(first_key, tuple) and
+            len(key) == len(first_key) == 3 and key[:2] == first_key[:2]):
+        return False
+    return int(key[2]) < int(first_key[2])
+
+
 def compare(sent, received, start, end, wait, *, matches=None, source_start=None, source_end=None,
-            send_end=None, evidence=None):
+            send_end=None, evidence=None, horizon_ns=None):
     source_start = start if source_start is None else source_start
     source_end = end if source_end is None else source_end
-    last_eligible = end - wait
-    eligible = []
+    tx_end = end if send_end is None else send_end
+    if horizon_ns is not None and horizon_ns < wait:
+        raise ValueError("Горизонт наблюдения должен быть не короче срока доставки.")
+    follow_up = wait if horizon_ns is None else horizon_ns
+    last_eligible = end - follow_up
+    rx_end = end if horizon_ns is None else min(end, tx_end + horizon_ns)
+    candidates = []
     ambiguous_source = excluded = duplicates = negative = 0
     rx_count = ambiguous_rx = missing_source = incomplete_coverage = excluded_source = 0
+    before_selection = after_selection = before_capture = 0
+    first_key = min(((at, key) for key, timestamps in sent.items() for at in timestamps
+                     if source_start <= at <= source_end), default=(None, None))[1]
 
     for key in sent.keys() | received.keys():
         inputs = sorted(at for at in sent.get(key, ()) if source_start <= at <= source_end)
         first = bisect_left(inputs, start)
-        stop = bisect_right(inputs, end) if send_end is None else bisect_left(inputs, send_end)
+        stop = bisect_left(inputs, tx_end)
         last = max(first, min(stop, bisect_right(inputs, last_eligible)))
         excluded += max(0, stop - last)
-        if send_end is not None and first >= last:
-            continue
         arrivals = {}
         competing = set()
-        for rx in sorted(at for at in received.get(key, ()) if start <= at <= end):
+        for rx in sorted(at for at in received.get(key, ()) if start <= at <= rx_end):
+            if rx >= tx_end and first >= stop:
+                # RX outside the selection is relevant only to transmissions in the TX cohort.
+                right = bisect_right(inputs, rx)
+                after_selection += right > 0 and inputs[right - 1] >= tx_end
+                continue
             rx_count += 1
             right = bisect_right(inputs, rx)
             if right == 0:
                 if max(right, first) < min(last, bisect_right(inputs, rx + wait)):
                     negative += 1
-                if rx - wait < source_start or rx > source_end:
+                if possible_queued_before_capture(key, first_key):
+                    before_capture += 1
+                elif rx - follow_up < source_start or rx > source_end:
                     incomplete_coverage += 1
                 else:
                     missing_source += 1
+            elif right <= first or last <= first or (right == 1 and not first <= 0 < last):
+                excluded_source += 1
+                before_selection += inputs[right - 1] < start
+                after_selection += inputs[right - 1] >= tx_end
             elif right > 1:
                 # Identical send evidence cannot distinguish a delayed copy from a newer send.
+                if horizon_ns is not None:
+                    # A later copy cannot change an already matched or expired TX outcome.
+                    live_first = max(first, bisect_left(inputs, rx - horizon_ns))
+                    undecided = [index for index in range(live_first, min(right, last)) if index not in arrivals]
+                    if undecided:
+                        ambiguous_rx += 1
+                        competing.update(undecided)
+                    continue
                 ambiguous_rx += 1
                 competing.update(range(first, min(right, last)))
-            elif not first <= 0 < last:
-                excluded_source += 1
             elif 0 in arrivals:
-                duplicates += 1
+                if horizon_ns is None or rx - inputs[0] <= horizon_ns:
+                    duplicates += 1
             else:
                 arrivals[0] = rx
         ambiguous_source += len(competing)
-        eligible.extend((inputs[index], key, arrivals.get(index)) for index in range(first, last))
+        candidates.extend((inputs[index], key, arrivals.get(index), index in competing)
+                          for index in range(first, last))
 
     delays, variation = [], []
-    reordered = 0
-    on_time = 0
-    source_times = Counter(at for at, _, _ in eligible)
+    reordered = on_time = observed_after_t2 = 0
+    after_horizon = on_time_after_t2 = 0
+    source_times = Counter(at for at, *_ in candidates)
     latest_arrival = previous = None
-    for at, key, arrival in sorted(eligible, key=lambda frame: (frame[0], frame[1])):
+    latest_eligible_tx = None
+    for at, key, arrival, ambiguous in sorted(candidates, key=lambda frame: (frame[0], frame[1])):
+        if ambiguous:
+            previous = None
+            continue
+        latest_eligible_tx = at
+        if horizon_ns is not None and arrival is not None and arrival - at > horizon_ns:
+            after_horizon += 1
+            arrival = None
         if evidence is not None:
             evidence.append((key, at, arrival))
         if arrival is None:
@@ -177,6 +217,9 @@ def compare(sent, received, start, end, wait, *, matches=None, source_start=None
             matches.append((key, arrival))
         delay = arrival - at
         on_time += delay <= wait
+        if send_end is not None and arrival >= send_end:
+            observed_after_t2 += 1
+            on_time_after_t2 += delay <= wait
         ordered = source_times[at] == 1
         if ordered:
             reordered += latest_arrival is not None and arrival < latest_arrival
@@ -186,16 +229,28 @@ def compare(sent, received, start, end, wait, *, matches=None, source_start=None
         delays.append(delay)
         previous = delay if ordered else None
 
-    return {"eligible": len(eligible), "observed": on_time, "not_observed": len(eligible) - on_time,
-            "receiver_after_deadline": len(delays) - on_time, "receiver_unseen": len(eligible) - len(delays),
-            "source_frames": len(eligible) + excluded, "excluded_at_edges": excluded, "ambiguous_source_frames": ambiguous_source,
+    eligible = len(candidates) - ambiguous_source
+    result = {"eligible": eligible, "observed": on_time, "not_observed": eligible - on_time,
+            "receiver_after_deadline": len(delays) - on_time, "receiver_unseen": eligible - len(delays),
+            "receiver_observed_after_t2": observed_after_t2,
+            "receiver_on_time_after_t2": on_time_after_t2,
+            "receiver_late_after_t2": observed_after_t2 - on_time_after_t2,
+            "rx_followup_min_ns": end - latest_eligible_tx if latest_eligible_tx is not None else None,
+            "source_frames": len(candidates) + excluded, "excluded_at_edges": excluded,
+            "ambiguous_source_frames": ambiguous_source,
             "receiver_frames": rx_count, "receiver_duplicates": duplicates, "receiver_reordered": reordered,
             "receiver_ambiguous": ambiguous_rx, "receiver_without_source": missing_source,
             "receiver_incomplete_source_coverage": incomplete_coverage,
+            "receiver_possible_pre_capture": before_capture,
+            "receiver_before_selection": before_selection, "receiver_after_selection": after_selection,
             "receiver_for_excluded_source": excluded_source, "negative_timestamp_matches": negative,
             "delay": {"samples": len(delays), "max_us": max(delays) / 1000 if delays else None,
-                      **percentiles(delays, (50, 95, 99))},
-            "jitter_abs": {"samples": len(variation), **percentiles(variation, (95,))}}
+                      **percentiles(delays, (50, 95, 99, 99.9))},
+            "jitter_abs": {"samples": len(variation), "max_us": max(variation) / 1000 if variation else None,
+                           **percentiles(variation, (50, 95, 99, 99.9))}}
+    if horizon_ns is not None:
+        result["receiver_after_horizon"] = after_horizon
+    return result
 
 
 def read_observations(capture, taps, macs, *, include_hash=False, timeout=None, frame_numbers=None):
@@ -228,13 +283,15 @@ def observation_window(source, target, wait_ms):
             "source_end_ns": source["end_ns"]}
 
 
-def measure_stream(by_tap, publisher, subscriber, window, wait_ms, *, matches=None, evidence=None):
+def measure_stream(by_tap, publisher, subscriber, window, wait_ms, *, matches=None, evidence=None,
+                   horizon_ms=None):
     if not window["window_available"]:
         return None
     row = compare(by_tap.get(publisher, {}), by_tap.get(subscriber, {}),
                   window["start_ns"], window["end_ns"], wait_ms * 1_000_000, matches=matches,
                   source_start=window.get("source_start_ns"), source_end=window.get("source_end_ns"),
-                  send_end=window.get("send_end_ns"), evidence=evidence)
+                  send_end=window.get("send_end_ns"), evidence=evidence,
+                  horizon_ns=None if horizon_ms is None else horizon_ms * 1_000_000)
     reasons = []
     if not window["capture_counters_clean"]:
         reasons.append("capture_counters")
@@ -244,7 +301,17 @@ def measure_stream(by_tap, publisher, subscriber, window, wait_ms, *, matches=No
     valid = not reasons
     row["quality_ok"] = valid
     row["quality_reasons"] = reasons
-    row["delivery_ratio"] = row["observed"] / row["eligible"] if valid and row["eligible"] else None
+    row["quality_notes"] = [field for field in ("receiver_incomplete_source_coverage",
+                                                "receiver_possible_pre_capture") if row[field]]
+    followup = row.pop("rx_followup_min_ns")
+    row["rx_followup_required_ms"] = wait_ms if horizon_ms is None else horizon_ms
+    row["rx_followup_min_ms"] = followup / 1_000_000 if valid and followup is not None else None
+    total = row["eligible"]
+    delivered = row["observed"] + row["receiver_after_deadline"]
+    row["delivery_ratio"] = row["observed"] / total if valid and total else None
+    row["delivery_observed_ratio"] = delivered / total if valid and total else None
+    row["receiver_late_ratio"] = row["receiver_after_deadline"] / total if valid and total else None
+    row["receiver_unseen_ratio"] = row["receiver_unseen"] / total if valid and total else None
     if not valid:
         row["delay"] = row["jitter_abs"] = None
     return row

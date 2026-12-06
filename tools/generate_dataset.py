@@ -9,13 +9,12 @@ from random import Random
 
 from jsonschema import Draft202012Validator
 
-from config_core import ROOT, encoded, load_json, validate
+from config_core import ROOT, encoded, load_json, max_frame_bytes, validate
 
 
-TYPES = ("BOOLEAN", "INT32", "FLOAT32")
-VALUE_BYTES = {"BOOLEAN": 1, "INT32": 5, "FLOAT32": 5}
-PUBLISHER_BUFFER_BYTES = 1518
+TYPES = ("BOOLEAN", "INT32", "FLOAT32", "QUALITY", "UTC_TIME")
 MAX_PUBLICATIONS = 64
+MAX_FIELDS = 128
 
 
 @lru_cache(maxsize=1)
@@ -24,34 +23,15 @@ def publication_validator():
     return Draft202012Validator(schema)
 
 
-def tlv_size(content_bytes):
-    length_bytes = 1
-    if content_bytes >= 128:
-        length_bytes += (content_bytes.bit_length() + 7) // 8
-    return 1 + length_bytes + content_bytes
-
-
-def max_frame_bytes(stream):
-    """Conservative BER bound for the supported fields, excluding Ethernet FCS."""
-    goose = stream["goose"]
-    references = sum(tlv_size(len(goose[key].encode("ascii"))) for key in
-                     ("gocb_ref", "dataset_ref", "go_id"))
-    # TAL, stNum, sqNum, confRev and entry count can require a leading zero.
-    fixed_fields = 5 * tlv_size(5) + tlv_size(8) + 2 * tlv_size(1)
-    values = sum(tlv_size(VALUE_BYTES[field["type"]]) for field in stream["dataset"])
-    ethernet_header = 18 if goose["vlan"]["enabled"] else 14
-    return ethernet_header + 8 + tlv_size(references + fixed_fields + tlv_size(values))
-
-
 def generate(stream, counts, *, seed=None, mtu=1500):
     error = next(publication_validator().iter_errors(stream), None)
     if error is not None:
         raise ValueError("Исправьте конфигурацию публикации: " + error.message)
     if not isinstance(counts, dict) or not counts.keys() <= set(TYPES) or any(
-            type(value) is not int or not 0 <= value <= 64 for value in counts.values()):
-        raise ValueError("Укажите целое количество полей каждого типа от 0 до 64.")
-    if not 1 <= sum(counts.values()) <= 64:
-        raise ValueError("DataSet должен содержать от 1 до 64 полей.")
+            type(value) is not int or not 0 <= value <= MAX_FIELDS for value in counts.values()):
+        raise ValueError(f"Укажите целое количество полей каждого типа от 0 до {MAX_FIELDS}.")
+    if not 1 <= sum(counts.values()) <= MAX_FIELDS:
+        raise ValueError(f"DataSet должен содержать от 1 до {MAX_FIELDS} полей.")
     if seed is not None and (type(seed) is not int or not 0 <= seed <= 2**32 - 1):
         raise ValueError("Seed должен быть целым числом от 0 до 4294967295.")
     if type(mtu) is not int or not 68 <= mtu <= 65535:
@@ -63,7 +43,8 @@ def generate(stream, counts, *, seed=None, mtu=1500):
     for kind in TYPES:
         for _ in range(counts.get(kind, 0)):
             value = rng.random() if rng is not None else 0
-            initial = {"BOOLEAN": value >= 0.5, "INT32": int(value * 2**31), "FLOAT32": value}[kind]
+            initial = {"BOOLEAN": value >= 0.5, "INT32": int(value * 2**31), "FLOAT32": value,
+                       "QUALITY": int(value * 8192), "UTC_TIME": f"{int(value * 2**32):08x}00000000"}[kind]
             fields.append({"name": f"signal_{len(fields) + 1:03d}", "type": kind, "initial": initial})
     old_layout = [(field["name"], field["type"]) for field in stream["dataset"]]
     if old_layout != [(field["name"], field["type"]) for field in fields]:
@@ -74,7 +55,7 @@ def generate(stream, counts, *, seed=None, mtu=1500):
 
     size = max_frame_bytes(draft)
     ethernet_header = 18 if draft["goose"]["vlan"]["enabled"] else 14
-    limit = min(mtu + ethernet_header, PUBLISHER_BUFFER_BYTES)
+    limit = min(mtu, 1500) + ethernet_header
     if size > limit:
         raise ValueError(f"Верхняя оценка размера кадра {size} Б превышает допустимые {limit} Б.")
     return {"stream": draft, "frame_bytes_upper_bound": size, "frame_limit_bytes": limit}

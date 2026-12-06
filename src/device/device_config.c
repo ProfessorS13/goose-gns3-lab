@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <math.h>
+#include <float.h>
 
 typedef struct { bool ok; char *error; size_t size; } Check;
 static void bad(Check *c,const char *fmt,...) {
@@ -59,10 +60,98 @@ static uint32_t uint_value(Check *c,struct json_object *o,const char *key,uint32
     if(n<(int64_t)lo || n>(int64_t)hi) {bad(c,"out of range: %s",key);return 0;}
     return (uint32_t)n;
 }
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool signal_parse_value(SignalType type, struct json_object *value, SignalValue *out)
+{
+    switch (type) {
+        case SIGNAL_BOOLEAN:
+            if (!json_object_is_type(value, json_type_boolean)) return false;
+            out->boolean = json_object_get_boolean(value);
+            return true;
+        case SIGNAL_INT32:
+        case SIGNAL_QUALITY: {
+            if (!json_object_is_type(value, json_type_int)) return false;
+            int64_t n = json_object_get_int64(value);
+            if (type == SIGNAL_QUALITY) {
+                if (n < 0 || n >= (1 << DEVICE_QUALITY_BITS)) return false;
+                out->quality = (uint16_t)n;
+            } else {
+                if (n < INT32_MIN || n > INT32_MAX) return false;
+                out->integer = (int32_t)n;
+            }
+            return true;
+        }
+        case SIGNAL_FLOAT32: {
+            if (!json_object_is_type(value, json_type_int) && !json_object_is_type(value, json_type_double)) return false;
+            double n = json_object_get_double(value);
+            if (!isfinite(n) || fabs(n) > FLT_MAX) return false;
+            out->real = (float)n;
+            return true;
+        }
+        case SIGNAL_UTC_TIME: {
+            if (!json_object_is_type(value, json_type_string) || json_object_get_string_len(value) != 16) return false;
+            const char *s = json_object_get_string(value);
+            for (size_t i = 0; i < sizeof(out->utc_time); i++) {
+                int hi = hex_digit(s[2*i]), lo = hex_digit(s[2*i+1]);
+                if (hi < 0 || lo < 0) return false;
+                out->utc_time[i] = (uint8_t)((hi << 4) | lo);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool signal_values_equal(SignalType type, SignalValue a, SignalValue b)
+{
+    switch (type) {
+        case SIGNAL_BOOLEAN: return a.boolean == b.boolean;
+        case SIGNAL_INT32: return a.integer == b.integer;
+        case SIGNAL_FLOAT32: return memcmp(&a.real, &b.real, sizeof(a.real)) == 0;
+        case SIGNAL_QUALITY: return a.quality == b.quality;
+        case SIGNAL_UTC_TIME: return memcmp(a.utc_time, b.utc_time, sizeof(a.utc_time)) == 0;
+    }
+    return false;
+}
+
+static size_t ber_tlv_size(size_t content_size)
+{
+    /* A stream definition fits within 16-bit BER lengths. */
+    size_t length_bytes = content_size < 128 ? 1 : (content_size < 256 ? 2 : 3);
+    return 1 + length_bytes + content_size;
+}
+
+static bool fits_ethernet_payload(Check *c, const StreamConfig *s)
+{
+    /* Same worst-case BER bound as generate_dataset.max_frame_bytes.
+       Include APPID/Length/Reserved (8 bytes) in the Ethernet MTU. */
+    static const size_t content_bytes[] = {
+        [SIGNAL_BOOLEAN] = 1, [SIGNAL_INT32] = 5, [SIGNAL_FLOAT32] = 5,
+        [SIGNAL_QUALITY] = 3, [SIGNAL_UTC_TIME] = 8
+    };
+    size_t data_bytes = 0;
+    for (size_t i = 0; i < s->signal_count; i++)
+        data_bytes += ber_tlv_size(content_bytes[s->signals[i].type]);
+    size_t references = ber_tlv_size(strlen(s->gocb_ref)) + ber_tlv_size(strlen(s->dataset_ref))
+                      + ber_tlv_size(strlen(s->go_id));
+    size_t fixed_fields = 5 * ber_tlv_size(5) + ber_tlv_size(8) + 2 * ber_tlv_size(1);
+    size_t payload = 8 + ber_tlv_size(references + fixed_fields + ber_tlv_size(data_bytes));
+    if (payload <= 1500) return true;
+    bad(c, "%s: maximum GOOSE Ethernet payload %zu exceeds MTU 1500", s->stream_id, payload);
+    return false;
+}
+
 static bool parse_signals(Check *c,struct json_object *data,StreamConfig *s) {
     if(!data) return false;
     s->signal_count=json_object_array_length(data);
-    if(s->signal_count<1 || s->signal_count>DEVICE_MAX_SIGNALS) {bad(c,"signal count must be 1..64");return false;}
+    if(s->signal_count<1 || s->signal_count>DEVICE_MAX_SIGNALS) {bad(c,"signal count must be 1..%d", DEVICE_MAX_SIGNALS);return false;}
     s->signals=calloc(s->signal_count,sizeof(*s->signals));
     if(!s->signals) {bad(c,"allocation failure");return false;}
     for(size_t i=0;i<s->signal_count;i++) {
@@ -75,27 +164,15 @@ static bool parse_signals(Check *c,struct json_object *data,StreamConfig *s) {
         if(!identifier(signal->name)) {bad(c,"invalid signal name");return false;}
         for(size_t j=0;j<i;j++) if(!strcmp(s->signals[j].name,signal->name)) {bad(c,"duplicate signal name: %s",signal->name);return false;}
         json_object_object_get_ex(e,"initial",&v);
-        if(!strcmp(type,"BOOLEAN")) {
-            signal->type=SIGNAL_BOOLEAN;
-            v=field(c,e,"initial",json_type_boolean);
-            if(v) signal->initial.boolean=json_object_get_boolean(v);
-        } else if(!strcmp(type,"INT32")) {
-            signal->type=SIGNAL_INT32;v=field(c,e,"initial",json_type_int);
-            if(v) {
-                int64_t n=json_object_get_int64(v);
-                if(n<INT32_MIN || n>INT32_MAX) bad(c,"INT32 initial out of range");
-                else signal->initial.integer=(int32_t)n;
-            }
-        } else if(!strcmp(type,"FLOAT32")) {
-            signal->type=SIGNAL_FLOAT32;
-            if(!v || !(json_object_is_type(v,json_type_int)||json_object_is_type(v,json_type_double))) bad(c,"FLOAT32 initial type");
-            else {
-                double x=json_object_get_double(v);
-                if(!isfinite(x)||x < -3.4028234663852886e38||x > 3.4028234663852886e38) bad(c,"FLOAT32 initial range");
-                else signal->initial.real=(float)x;
-            }
-        } else bad(c,"unsupported signal type: %s",type);
-        if(!c->ok) return false;
+        if (!strcmp(type,"BOOLEAN")) signal->type=SIGNAL_BOOLEAN;
+        else if (!strcmp(type,"INT32")) signal->type=SIGNAL_INT32;
+        else if (!strcmp(type,"FLOAT32")) signal->type=SIGNAL_FLOAT32;
+        else if (!strcmp(type,"QUALITY")) signal->type=SIGNAL_QUALITY;
+        else if (!strcmp(type,"UTC_TIME")) signal->type=SIGNAL_UTC_TIME;
+        else {bad(c,"unsupported signal type: %s",type);return false;}
+        if (!signal_parse_value(signal->type, v, &signal->initial)) {
+            bad(c, "invalid %s initial for %s", type, signal->name); return false;
+        }
     }
     return true;
 }
@@ -127,7 +204,9 @@ static bool parse_stream(Check *c,struct json_object *o,StreamConfig *s) {
     if(!s->vlan_enabled && (s->vid||s->pcp)) {bad(c,"disabled VLAN requires zero VID/PCP");return false;}
     struct json_object *timing=field(c,g,"timing",json_type_object);
     if(!SHAPE(c,timing,"profile_kind","retransmission_intervals_ms","steady_interval_ms","tal_ms")) return false;
-    if(strcmp(text(c,timing,"profile_kind",16),"debug")) bad(c,"unsupported timing profile");
+    const char *profile=text(c,timing,"profile_kind",16);
+    bool nps=!strcmp(profile,"nps");
+    if(!nps && strcmp(profile,"debug")) bad(c,"unsupported timing profile");
     s->steady_interval_ms=uint_value(c,timing,"steady_interval_ms",1,INT32_MAX);
     s->tal_ms=uint_value(c,timing,"tal_ms",1,UINT32_MAX);
     struct json_object *a=field(c,timing,"retransmission_intervals_ms",json_type_array);
@@ -136,15 +215,18 @@ static bool parse_stream(Check *c,struct json_object *o,StreamConfig *s) {
     if(s->interval_count<1||s->interval_count>DEVICE_MAX_INTERVALS) {bad(c,"interval count must be 1..1024");return false;}
     s->retransmission_intervals_ms=calloc(s->interval_count,sizeof(uint32_t));
     if(!s->retransmission_intervals_ms) {bad(c,"allocation failure");return false;}
-    if(s->tal_ms<=s->steady_interval_ms) {bad(c,"TAL must exceed steady interval in debug profile");return false;}
+    if(s->tal_ms<=s->steady_interval_ms) {bad(c,"TAL must exceed steady interval");return false;}
     for(size_t i=0;i<s->interval_count;i++) {
         struct json_object *x=json_object_array_get_idx(a,i);
         if(!json_object_is_type(x,json_type_int)) {bad(c,"interval type");return false;}
         int64_t n=json_object_get_int64(x);
         if(n<1||n>INT32_MAX||(uint64_t)n>=s->tal_ms) {bad(c,"interval range/TAL");return false;}
+        if(nps && ((uint64_t)n>s->steady_interval_ms || (i && (uint64_t)n<s->retransmission_intervals_ms[i-1]))) {
+            bad(c,"NPS intervals must be nondecreasing up to the steady interval"); return false;
+        }
         s->retransmission_intervals_ms[i]=(uint32_t)n;
     }
-    return parse_signals(c,field(c,o,"dataset",json_type_array),s);
+    return parse_signals(c,field(c,o,"dataset",json_type_array),s) && fits_ethernet_payload(c,s);
 }
 static bool same_address(const StreamConfig *a,const StreamConfig *b) {
     return a->vlan_enabled==b->vlan_enabled && a->vid==b->vid && a->appid==b->appid && !memcmp(a->destination_mac,b->destination_mac,6);
@@ -238,7 +320,8 @@ failure:
     device_config_free(&d);return false;
 }
 static const char *type_name(SignalType t) {
-    switch(t) {case SIGNAL_BOOLEAN:return "BOOLEAN";case SIGNAL_INT32:return "INT32";case SIGNAL_FLOAT32:return "FLOAT32";}
+    switch(t) {case SIGNAL_BOOLEAN:return "BOOLEAN";case SIGNAL_INT32:return "INT32";case SIGNAL_FLOAT32:return "FLOAT32";
+        case SIGNAL_QUALITY:return "QUALITY";case SIGNAL_UTC_TIME:return "UTC_TIME";}
     return "UNKNOWN";
 }
 void device_config_print(const DeviceConfig *d) {
@@ -252,7 +335,9 @@ void device_config_print(const DeviceConfig *d) {
             const SignalConfig *v=&s->signals[j];printf("  [%zu] %s %s initial=",j,v->name,type_name(v->type));
             if(v->type==SIGNAL_BOOLEAN) puts(v->initial.boolean?"true":"false");
             else if(v->type==SIGNAL_INT32) printf("%ld\n",(long)v->initial.integer);
-            else printf("%.9g\n",(double)v->initial.real);
+            else if(v->type==SIGNAL_FLOAT32) printf("%.9g\n",(double)v->initial.real);
+            else if(v->type==SIGNAL_QUALITY) printf("%u\n",(unsigned)v->initial.quality);
+            else {char stamp[17];signal_format_utc(v->initial.utc_time,stamp);puts(stamp);}
         }
     }
 }
