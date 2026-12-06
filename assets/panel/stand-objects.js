@@ -165,7 +165,11 @@
   }
   function rows(ctx) {
     const out = [];
-    const push = (label,a,b,object=ctx.node.name) => out.push({object, parameter:label, before:format(a), after:format(b)});
+    const push = (label,a,b,object=ctx.node.name) => {
+      const row={object, parameter:label, before:format(a), after:format(b)};
+      out.push(row);
+      return row;
+    };
     function mirrorValue(value) {
       if (typeof value === "string") return portInfo(ctx,value).label;
       if (Array.isArray(value)) return value.map(mirrorValue);
@@ -174,18 +178,29 @@
     }
     function walk(a,b,path) {
       if (same(a,b)) return;
+      const streamPath=ctx.node.kind==="device" && (path[0]===labels.publications || path[0]===labels.subscriptions);
+      if (streamPath && path.length===2 && (a==null || b==null) && Array.isArray((a || b)?.dataset)) {
+        const {dataset,...fields}=a || b;
+        push(path.join(" · "),a && fields,b && fields);
+        walk(a ? dataset : [],b ? dataset : [],[...path,labels.dataset]);
+        return;
+      }
       if (Array.isArray(a) && Array.isArray(b) && a.every(x => x && typeof x === "object") && b.every(x => x && typeof x === "object")) {
         const key = x => x.stream_id ?? x.name;
         const old = new Map(a.map(x => [key(x),x])), next = new Map(b.map(x => [key(x),x]));
         for (const k of new Set([...old.keys(),...next.keys()])) walk(old.get(k),next.get(k),[...path,k]);
-        if (a.length === b.length && a.every(x => next.has(key(x))) && !same(a.map(key),b.map(key))) push(path.join(" · ")+" · Порядок",a.map(key),b.map(key));
+        const oldOrder=a.map(key).filter(k=>next.has(k)), newOrder=b.map(key).filter(k=>old.has(k));
+        if (!same(oldOrder,newOrder)) push(path.join(" · ")+" · Порядок",oldOrder,newOrder);
       } else if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
         for (const k of new Set([...Object.keys(a),...Object.keys(b)])) walk(a[k],b[k],[...path,labels[k] || k]);
       } else if (ctx.node.kind === "ovs" && path[0] === "ports" && path.length > 2) {
         push(path.slice(2).join(" · "),a,b,portInfo(ctx,path[1]).label);
       } else {
         const portRef = ctx.node.kind === "ovs" && path[0] === labels.mirror;
-        push(path.join(" · "),portRef ? mirrorValue(a) : a,portRef ? mirrorValue(b) : b);
+        const row=push(path.join(" · "),portRef ? mirrorValue(a) : a,portRef ? mirrorValue(b) : b);
+        if (streamPath && path.length===4 && path[2]===labels.dataset && (a==null || b==null)) {
+          row.dataset={scope:path.slice(0,2).join(" · "),operation:a==null?"added":"removed"};
+        }
       }
     }
     if (ctx.value.invalidText != null) push("JSON", "Корректный документ", ctx.value.invalidText);
@@ -193,6 +208,21 @@
     const op = ctx.value.operation;
     if (op) push(op.kind==="add"?"Создание порта":"Удаление порта",op.kind==="add"?null:op.name,op.kind==="remove"?null:op.name);
     return out;
+  }
+  function compactPreview(rows) {
+    const groups=new Map();
+    for (const row of rows) {
+      if (!row.dataset) continue;
+      const {scope,operation}=row.dataset;
+      if (!groups.has(scope)) groups.set(scope,{scope,added:0,removed:0,rows:[]});
+      const group=groups.get(scope);
+      group.rows.push(row);
+      group[operation]++;
+    }
+    // Keep small edits directly visible in the ordinary diff table.
+    const datasetGroups=[...groups.values()].filter(group=>group.rows.length>=8);
+    const folded=new Set(datasetGroups.flatMap(group=>group.rows));
+    return {rows:rows.filter(row=>!folded.has(row)),datasetGroups};
   }
   const affected = ctx => {
     const a = ctx.base.config.publications || [], b = ctx.value.config.publications || [];
@@ -310,7 +340,7 @@
   async function prepare(ctx) {
     const errs = validate(ctx);
     if (errs.length) throw Error(errs.join("\n"));
-    const document = {rows:rows(ctx),warnings:warnings(ctx),raw:ctx.value.config};
+    const document = {...compactPreview(rows(ctx)),warnings:warnings(ctx),raw:ctx.value.config};
     const url = route(ctx), cfg = copy(ctx.value.config);
     if (ctx.node.kind === "device") {
       const checked = await ctx.request(url,{config:cfg,validate_only:true});
@@ -473,34 +503,132 @@
       default:return "Неизвестный тип сигнала.";
     }
   }
-  function datasetEditor(host,stream,set,editable) {
-    const area=block(host,"DataSet"), body=table(area,["Имя","Тип","Начальное значение",...(editable?[""]:[])]);
-    body.parentElement.classList.add("gs-dataset");area.dataset.gooseDataset="";
-    for(const [i,f] of stream.dataset.entries()){
-      if(!editable){cellRow(body,[f.name,f.type,format(f.initial)]);continue;}
-      const r=body.insertRow(), assign=(prop,v)=>set(s=>{s.dataset[i][prop]=v;});
-      edit(r.insertCell(),"Имя сигнала",f.name,v=>assign("name",v),{maxLength:64});
-      edit(r.insertCell(),"Тип сигнала",f.type,v=>set(s=>Object.assign(s.dataset[i],{type:v,initial:signalDefaults[v]}),true),{choices:Object.keys(signalDefaults)});
-      if(f.type==="BOOLEAN")edit(r.insertCell(),"Начальное значение",String(f.initial),v=>assign("initial",v==="true"),{choices:["false","true"]});
-      else if(f.type==="UTC_TIME")edit(r.insertCell(),"Начальное значение",f.initial,v=>assign("initial",v),{maxLength:16});
-      else edit(r.insertCell(),"Начальное значение",f.initial,v=>assign("initial",v),{type:"number",step:f.type==="FLOAT32"?"any":1});
-      const del=button("Удалить",()=>set(s=>s.dataset.splice(i,1),true));del.setAttribute("aria-label","Удалить сигнал "+f.name);r.insertCell().append(del);
+  const fieldPrefixes={BOOLEAN:"signal_",INT32:"integer_",FLOAT32:"value_",QUALITY:"quality_",UTC_TIME:"time_",MEASUREMENT:"measurement_"};
+  function generateFields(dataset,{type,count,prefix,initial}) {
+    const triplet=type==="MEASUREMENT";
+    if(!triplet&&!Object.hasOwn(signalDefaults,type))throw Error("Выберите тип сигнала.");
+    if(!Number.isSafeInteger(count)||count<1)throw Error("Количество должно быть целым числом от 1.");
+    const width=triplet?3:1, free=128-dataset.length;
+    if(count>Math.floor(free/width)){
+      const total=dataset.length+count*width;
+      throw Error("Превышен лимит 128 сигналов. "+(Number.isSafeInteger(total)?"Получится строк: "+total+". ":"")+"Свободно: "+free+".");
     }
-    if(!editable)return;
+    if(!validId(prefix))throw Error("Введите префикс имени из допустимых символов.");
+    const valueType=triplet?"FLOAT32":type;
+    const error=valueError({name:"field",type:valueType,initial});
+    if(error)throw Error(error);
+    const taken=new Set(dataset.map(field=>field.name)), result=[];
+    for(let i=1;result.length<count*width;i++){
+      const base=prefix+i, fields=triplet
+        ? [{name:base+".val",type:"FLOAT32",initial},{name:base+".q",type:"QUALITY",initial:signalDefaults.QUALITY},
+           {name:base+".t",type:"UTC_TIME",initial:signalDefaults.UTC_TIME}]
+        : [{name:base,type,initial}];
+      if(fields.some(field=>taken.has(field.name)))continue;
+      result.push(...fields);
+    }
+    return checkedSignals(dataset,result);
+  }
+  function removeByPrefix(dataset,prefix) {
+    return prefix ? dataset.filter(field=>!field.name.startsWith(prefix)) : dataset;
+  }
+  function initialEditor(host,type,initial,change,label="Начальное значение") {
+    if(type==="BOOLEAN")return edit(host,label,String(initial),v=>change(v==="true"),{choices:["false","true"]});
+    if(type==="UTC_TIME")return edit(host,label,initial,change,{maxLength:16});
+    return edit(host,label,initial,change,{type:"number",step:type==="FLOAT32"?"any":1});
+  }
+  function batchControls(host,current,changeRows) {
+    const tools=el("div",null,"gs-dataset-tools");
+    const generator=el("details"), removal=el("details");
+    generator.dataset.gooseGenerator="";removal.dataset.gooseBulkDelete="";
+    generator.append(el("summary","Сгенерировать поля"));removal.append(el("summary","Удалить по префиксу"));
+    tools.append(generator,removal);host.append(tools);
+    const fields=grid(generator), opts={type:"BOOLEAN",count:1,prefix:fieldPrefixes.BOOLEAN,initial:false};
+    const type=edit(fields,"Тип",opts.type,next=>{
+      if(opts.prefix===fieldPrefixes[opts.type])prefix.value=opts.prefix=fieldPrefixes[next];
+      opts.type=next;opts.initial=signalDefaults[next==="MEASUREMENT"?"FLOAT32":next];
+      drawInitial();refresh();
+    },{choices:[...Object.keys(signalDefaults),"MEASUREMENT"]});
+    type.dataset.gooseType="";
+    type.options[type.options.length-1].textContent="Измерение (val + q + t)";
+    const count=edit(fields,"Количество",opts.count,v=>{opts.count=v;refresh();},{type:"number",min:1,step:1});
+    count.dataset.gooseCount="";
+    const prefix=edit(fields,"Префикс имени",opts.prefix,v=>{opts.prefix=v;refresh();},{maxLength:64});
+    prefix.dataset.goosePrefix="";
+    const initialHost=el("div");fields.append(initialHost);
+    function drawInitial(){
+      initialHost.replaceChildren();
+      const triplet=opts.type==="MEASUREMENT";
+      initialEditor(initialHost,triplet?"FLOAT32":opts.type,opts.initial,v=>{opts.initial=v;refresh();},
+        triplet?"Начальное значение .val":"Начальное значение").dataset.gooseInitial="";
+    }
+    drawInitial();
+    const capacity=el("p",null,"gs-batch-capacity"), preview=el("p",null,"gs-batch-preview");
+    capacity.dataset.gooseCapacity="";preview.dataset.goosePreview="";preview.setAttribute("role","status");
+    const generate=button("Добавить в черновик",()=>changeRows(dataset=>dataset.push(...generateFields(dataset,opts))));
+    generate.dataset.gooseGenerate="";generator.append(capacity,preview,generate);
+    const matchPrefix=edit(removal,"Префикс имени","",refresh,{maxLength:64});
+    matchPrefix.dataset.gooseDeletePrefix="";
+    const matches=el("p",null,"gs-batch-preview");matches.dataset.gooseDeleteCount="";matches.setAttribute("role","status");
+    const remove=button("Удалить совпадения",()=>changeRows(dataset=>{
+      const kept=removeByPrefix(dataset,matchPrefix.value);
+      dataset.splice(0,dataset.length,...kept);
+    }));
+    remove.dataset.gooseDeleteMatches="";removal.append(matches,remove);
+    function refresh(){
+      const dataset=current();
+      capacity.textContent="Свободно: "+(128-dataset.length)+" из 128.";
+      try{
+        const added=generateFields(dataset,opts);
+        const range=added.length===1 ? added[0].name : added[0].name+" … "+added[added.length-1].name;
+        preview.textContent=range+" · Добавится строк: "+added.length+". Итого: "+(dataset.length+added.length)+" из 128.";
+        preview.classList.remove("gp-error");generate.disabled=false;
+      }catch(e){preview.textContent=e.message;preview.classList.add("gp-error");generate.disabled=true;}
+      const hits=dataset.length-removeByPrefix(dataset,matchPrefix.value).length;
+      matches.textContent="Найдено совпадений: "+hits+" из "+dataset.length+".";
+      remove.disabled=!hits;
+    }
+    refresh();
+    return refresh;
+  }
+  function datasetEditor(host,current,set,editable) {
+    const area=block(host,"DataSet");
+    area.dataset.gooseDataset="";
+    if(!editable){
+      const body=table(area,["Имя","Тип","Начальное значение"]);body.parentElement.classList.add("gs-dataset");
+      for(const field of current())cellRow(body,[field.name,field.type,format(field.initial)]);
+      return;
+    }
     const actions=el("div",null,"gs-device-actions"), form=el("div",null,"gs-measure-form"), error=el("span",null,"gp-error");
     error.setAttribute("role","status");
-    const add=button("+ Сигнал",()=>{
-      let i=1;while(stream.dataset.some(s=>s.name==="signal_"+i))i++;
-      try{set(s=>s.dataset.push(...checkedSignals(s.dataset,[{name:"signal_"+i,type:"BOOLEAN",initial:false}])),true);}catch(e){error.textContent=e.message;}
-    });
-    const macro=button("+ Измерение (val + q + t)",()=>{form.hidden=!form.hidden;macro.setAttribute("aria-expanded",String(!form.hidden));if(!form.hidden)base.focus();});
+    const add=button("Добавить сигнал",()=>changeRows(dataset=>dataset.push(...generateFields(dataset,
+      {type:"BOOLEAN",count:1,prefix:fieldPrefixes.BOOLEAN,initial:false}))));
+    const macro=button("Добавить измерение",()=>{form.hidden=!form.hidden;macro.setAttribute("aria-expanded",String(!form.hidden));if(!form.hidden)base.focus();});
     form.hidden=true;macro.setAttribute("aria-expanded","false");
     const base=edit(form,"Базовое имя измерения","",()=>{},{maxLength:60});
     const submit=()=>{
-      try{set(s=>s.dataset.push(...measurement(s.dataset,base.value)),true);}catch(e){error.textContent=e.message;}
+      changeRows(dataset=>dataset.push(...measurement(dataset,base.value)));
     };
     base.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();submit();}};
     form.append(button("Добавить три сигнала",submit));add.dataset.gooseSignal="";macro.dataset.gooseMeasure="";base.dataset.gooseBase="";form.lastChild.dataset.gooseInsert="";actions.append(add,macro);area.append(actions,form,error);
+    const refresh=batchControls(area,current,changeRows);
+    const body=table(area,["Имя","Тип","Начальное значение",""]);body.parentElement.classList.add("gs-dataset");
+    function changeRows(change){
+      try{
+        set(stream=>change(stream.dataset));
+        drawRows();refresh();error.textContent="";
+      }catch(e){error.textContent=e.message;}
+    }
+    function drawRows(){
+      body.replaceChildren();
+      for(const [i,f] of current().entries()){
+        const r=body.insertRow(), assign=(prop,v)=>set(s=>{s.dataset[i][prop]=v;});
+        edit(r.insertCell(),"Имя сигнала",f.name,v=>{assign("name",v);refresh();},{maxLength:64});
+        edit(r.insertCell(),"Тип сигнала",f.type,v=>changeRows(dataset=>Object.assign(dataset[i],{type:v,initial:signalDefaults[v]})),{choices:Object.keys(signalDefaults)});
+        initialEditor(r.insertCell(),f.type,f.initial,v=>assign("initial",v));
+        const del=button("Удалить",()=>changeRows(dataset=>dataset.splice(i,1)));del.setAttribute("aria-label","Удалить сигнал "+f.name);r.insertCell().append(del);
+      }
+    }
+    drawRows();
   }
   function streamFields(host,stream,set,editable,external,ctx) {
     const g=stream.goose, vlan=g.vlan, timing=g.timing;
@@ -590,7 +718,7 @@
     const actions=el("div",null,"gs-device-actions");
     if(subs){
       const selector=el("div",null,"gs-stream-picker");selector.hidden=true;
-      const picker=button("+ Подписаться на GoCB проекта",()=>{
+      const picker=button("Подписаться на GoCB",()=>{
         selector.hidden=!selector.hidden;picker.setAttribute("aria-expanded",String(!selector.hidden));
       });
       picker.dataset.gooseSubscribe="";picker.setAttribute("aria-expanded","false");actions.append(picker);
@@ -605,7 +733,7 @@
       });
       manual.dataset.gooseExternal="";manual.disabled=!ctx.catalog?.project_profile;selector.append(manual);listBox.append(actions,selector,note);
     }else{
-      const add=button("+ Добавить GoCB",()=>{try{addStream(newStream(ctx.catalog,cfg));}catch(e){note.textContent=e.message;}});
+      const add=button("Добавить GoCB",()=>{try{addStream(newStream(ctx.catalog,cfg));}catch(e){note.textContent=e.message;}});
       add.dataset.gooseAdd="";add.disabled=!ctx.catalog?.project_profile;
       if(add.disabled)note.textContent="Не удалось прочитать GOOSE-профиль проекта.";
       actions.append(add);listBox.append(actions,note);
@@ -615,7 +743,7 @@
       const external=subs&&Boolean(ctx.catalog)&&!peers.some(s=>subscribed(s,stream));
       const set=(fn,redraw=false)=>update(d=>fn(d.config[key][index]),redraw);
       streamFields(host,stream,set,!subs||external,external,ctx);
-      datasetEditor(host,stream,set,!subs||external);
+      datasetEditor(host,()=>ctx.value.config[key][index].dataset,set,!subs||external);
     }
     const details=el("details",null,"gs-object-json"), pre=el("pre");
     details.append(el("summary","Сырой runtime JSON"),pre);
@@ -755,7 +883,7 @@
     } else if(ctx.node.kind==="device") device(host,context,update);
     else if(ctx.node.kind==="ovs") bridge(host,context,update);
   }
-  const api = {initial,renderDock,render,readOnly,rows,warnings,validate,prepare,apply,deviceRole,devSummary,portRate,refreshTelemetry,newStream,measurement,subscriberInfo};
+  const api = {initial,renderDock,render,readOnly,rows,warnings,validate,prepare,apply,deviceRole,devSummary,portRate,refreshTelemetry,newStream,measurement,generateFields,removeByPrefix,subscriberInfo};
   if(typeof module!=="undefined" && module.exports) module.exports=api;
   if(typeof window!=="undefined") window.GooseStandObjects=api;
 })();

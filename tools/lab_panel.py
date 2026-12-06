@@ -206,16 +206,24 @@ def project_stream_profile(root, configs):
 
 def preserve_runtime_values(before, edited, field=None):
     """Keep the saved representation of unchanged values across a browser JSON round trip."""
-    if isinstance(before, dict) and isinstance(edited, dict):
+    if isinstance(edited, dict):
+        before = before if isinstance(before, dict) else {}
         keys = [k for k in before if k in edited] + [k for k in edited if k not in before]
-        return {k: (edited[k] if k not in before or (k == "initial" and before.get("type") != edited.get("type"))
-                    else preserve_runtime_values(before[k], edited[k], k)) for k in keys}
-    if isinstance(before, list) and isinstance(edited, list):
+        result = {k: (edited[k] if k == "initial" and before.get("type") != edited.get("type")
+                      else preserve_runtime_values(before.get(k), edited[k], k)) for k in keys}
+        # A browser also sends a whole-valued new or edited FLOAT32 as a JSON integer.
+        if (field == "signal" and edited["type"] == "FLOAT32" and type(edited["initial"]) is int
+                and (before.get("type") != "FLOAT32" or before.get("initial") != edited["initial"])):
+            result["initial"] = float(edited["initial"])
+        return result
+    if isinstance(edited, list):
+        before = before if isinstance(before, list) else []
         if field in ("publications", "subscriptions", "dataset"):
             def identity(item):
                 return item["name"] if field == "dataset" else (item["publisher"], item["stream_id"])
             prior = {identity(item): item for item in before}
-            return [preserve_runtime_values(prior.get(identity(item)), item) for item in edited]
+            row_kind = "signal" if field == "dataset" else None
+            return [preserve_runtime_values(prior.get(identity(item)), item, row_kind) for item in edited]
         return [preserve_runtime_values(before[i], item) if i < len(before) else item
                 for i, item in enumerate(edited)]
     # JSON.stringify(5.0) emits 5. A changed signal type retains its supplied initial value above.

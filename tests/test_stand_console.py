@@ -38,6 +38,30 @@ class ConsoleTests(unittest.TestCase):
         self.assertIs(rows[2]["initial"], True)
         self.assertEqual(rows[3]["initial"], 2.5)
 
+    def test_whole_float_initials_in_generated_rows_and_new_streams(self):
+        from lab_panel import preserve_runtime_values
+        stream = {"publisher": "kc", "stream_id": "kc.measure", "dataset": [
+            {"name": "edited", "type": "FLOAT32", "initial": 2.5},
+            {"name": "retyped", "type": "INT32", "initial": 5},
+            {"name": "legacy", "type": "FLOAT32", "initial": 1},
+        ]}
+        before = {"publications": [stream], "subscriptions": []}
+        edited = deepcopy(before)
+        rows = edited["publications"][0]["dataset"]
+        rows[0]["initial"] = 2
+        rows[1]["type"] = "FLOAT32"
+        rows += [{"name": "val", "type": "FLOAT32", "initial": 0},
+                 {"name": "q", "type": "QUALITY", "initial": 0}]
+        edited["subscriptions"].append(deepcopy(edited["publications"][0]))
+        saved = json.loads(json.dumps(preserve_runtime_values(before, edited)))
+        for key in ("publications", "subscriptions"):
+            initial = {f["name"]: f["initial"] for f in saved[key][0]["dataset"]}
+            self.assertEqual(initial, dict(edited=2, retyped=5, legacy=1, val=0, q=0))
+            for name in ("edited", "retyped", "val"):
+                self.assertIs(type(initial[name]), float)
+            self.assertIs(type(initial["q"]), int)
+            self.assertIs(type(initial["legacy"]), int if key == "publications" else float)
+
     def test_project_profile_uses_pinned_model_and_reserves_external_addresses(self):
         from config_core import device_document
         from lab_panel import project_stream_profile

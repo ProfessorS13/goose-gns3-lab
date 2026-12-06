@@ -83,8 +83,8 @@
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 298464,
-      "sha256": "b34ebb83d35578db5f9adac15bb67e85e65a5dbe5f4bb877f3944d882db7c3cb"
+      "bytes": 298487,
+      "sha256": "e9774685492d0571f14241ab4df7a8f1cc9347a36f1aa2b578b421db5842dd8e"
     },
     {
       "path": "assets/panel/stand-map.js",
@@ -103,13 +103,13 @@
     },
     {
       "path": "assets/panel/stand-objects.css",
-      "bytes": 3170,
-      "sha256": "c7efbc965d197fc55afd9b58d8a4fdd32ae49e0b069ec768358bd65d259ae44d"
+      "bytes": 3724,
+      "sha256": "38ec7c3d131d12978de53cc76e56203e434febc79255d6bb9a29336945612407"
     },
     {
       "path": "assets/panel/stand-objects.js",
-      "bytes": 55945,
-      "sha256": "9b1c65ed8bc86c5f5422db055262e44b6280afee3a16ac53ac422719fc31a304"
+      "bytes": 63213,
+      "sha256": "964f9f82978af8817ae7402e3ae3003a75e4ec2c5881f50776cfdd43f002a433"
     },
     {
       "path": "assets/panel/stand-topology.js",
@@ -118,13 +118,13 @@
     },
     {
       "path": "assets/panel/stand.css",
-      "bytes": 8661,
-      "sha256": "9d11b44a175f816289a8e7ed64f0acacea198795fce97caf7d2b6b9aa3e0da76"
+      "bytes": 9636,
+      "sha256": "42a85ac23bb64f00d489bf5aa6a737ccd9828b7176be36fe99f8d8010c944126"
     },
     {
       "path": "assets/panel/stand.js",
-      "bytes": 29188,
-      "sha256": "a212ff61b27386705eec3785a7fc576cd834b69749ce33309b62c120505b0485"
+      "bytes": 32313,
+      "sha256": "d25bd9c3ae38a964b1b8b7a24b2a71bc099b1f4ea83b78d2a247f0e9eb304703"
     },
     {
       "path": "assets/prp-panel/app.css",
@@ -657,6 +657,11 @@
       "sha256": "5506b479b1d8594fc71c0792d617d6f15946c1845b4488da35d77dda3df35f2d"
     },
     {
+      "path": "tests/dataset_editor.test.js",
+      "bytes": 8589,
+      "sha256": "322eb8d3451ade1c42644bbeff3ddb26fa539c4609a1e7ace44e4013f7766282"
+    },
+    {
       "path": "tests/file_log_driver.c",
       "bytes": 840,
       "sha256": "dcf5a7cf107c59afe1f629daf99a9d8981785c883bfdee1eaa2497511443d67a"
@@ -690,6 +695,11 @@
       "path": "tests/stand_objects.test.js",
       "bytes": 15243,
       "sha256": "430e333d2c790247c22d87348ea131760440772597e181b798b55f97663bf15c"
+    },
+    {
+      "path": "tests/stand_preview.test.js",
+      "bytes": 3504,
+      "sha256": "f0dccb0d7965664640a7f595e78a1352859b1af18c1c61169a495ec970915779"
     },
     {
       "path": "tests/test_cloud_port_readback.py",
@@ -793,8 +803,8 @@
     },
     {
       "path": "tests/test_stand_console.py",
-      "bytes": 22046,
-      "sha256": "a7a47d9a7454fab3c9b5c8f0af8b3126b07db2027a002928ab1bd9394990b7e2"
+      "bytes": 23444,
+      "sha256": "44a9e4ff27fcadf7d674eb92c3e994b66483f6cb7eb7eb430a727421dbde6886"
     },
     {
       "path": "tests/test_supervision_load.py",
@@ -1178,8 +1188,8 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 147597,
-      "sha256": "b441dcaf12633f4a88a3933b8a9681a10c8e44e47708e6a784013c13b9f5bd64"
+      "bytes": 148085,
+      "sha256": "77da6116d26c6de81a776aa4ebdcc8cc238a4386ff1ccb684db127e54ab254cb"
     },
     {
       "path": "tools/lab_qos.py",

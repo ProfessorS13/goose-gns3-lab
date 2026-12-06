@@ -24,8 +24,18 @@
 .gs-bridge-row {display:flex;align-items:center;}
 .gs-toggle {min-width:28px; min-height:36px;border-radius:4px;}
 .gs-work { min-width:0; min-height:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto; background:white;}
-.gs-header {display:flex; align-items:center; justify-content:space-between; gap:20px; padding:22px 30px 16px;}
+.gs-header {position:relative;display:flex; align-items:center; justify-content:space-between; gap:20px; padding:22px 30px 16px;}
 .gs-header h1 {margin:0; font-size:clamp(23px,1.65vw,31px); font-weight:650;line-height:1.2;overflow-wrap:anywhere;}
+.gs-header:has(.gs-ovs-help:not([hidden])) .gs-heading {padding-right:105px;}
+.gs-ovs-help {position:absolute;right:30px;top:50%;transform:translateY(-50%);z-index:3;}
+.gs-ovs-help > summary,.gs-dataset-diff > summary {cursor:pointer;color:#245964;}
+.gs-ovs-help > summary {padding:3px 9px;border:1px solid #afc4ca;border-radius:5px;background:#f6fafb;font-weight:600;}
+.gs-help-panel {position:absolute;right:0;top:calc(100% + 6px);width:min(440px,65vw);max-height:65vh;overflow:auto;
+  background:white;border:1px solid #aebfc8;border-radius:7px;box-shadow:0 6px 24px #213b452d;padding:15px 19px;}
+.gs-help-panel h2 {margin:0 0 11px;font-size:17px;}
+.gs-help-panel ol {margin:0;padding-left:22px;}
+.gs-help-panel li + li {margin-top:9px;}
+.gs-help-panel p {margin:2px 0 0;}
 .gs-tabs {display:flex;gap:12px;border-bottom:1px solid #c8d5db;padding:0 30px;align-items:stretch;}
 .gs-tab {border-bottom:3px solid transparent;padding:8px 3px 10px;}
 .gs-tab[aria-current="page"] {color:#086459;border-bottom-color:#167b72;font-weight:650;}
@@ -54,6 +64,8 @@
 .gs-diff {width:100%;border-collapse:collapse;margin:10px 0 16px;}
 .gs-diff td,.gs-diff th {border-bottom:1px solid #d5e0e5;padding:7px 10px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;}
 .gs-diff th {background:#edf4f6;}
+.gs-dataset-diff {margin:10px 0;padding:8px 11px;border:1px solid #c5d4da;border-radius:5px;}
+.gs-detail-hint {margin-left:6px;text-decoration:underline;text-underline-offset:2px;}
 .gs-dialog pre {max-height:30vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;}
 .gs-overwrite {display:flex;gap:8px;align-items:center;padding:8px 0 12px;}
 .gs-dock {position:fixed;top:118px;bottom:auto;right:12px;z-index:1101;max-height:calc(100vh - 135px);

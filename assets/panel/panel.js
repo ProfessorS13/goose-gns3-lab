@@ -3557,8 +3557,8 @@
     subscriptions.dataset.editor = "subscriber";
     const catalogState = element("p", "gp-result");
     catalogState.setAttribute("role", "status");
-    const addPublication = element("button", "gp-secondary", "+ Публикация");
-    const addSubscription = element("button", "gp-secondary", "Добавить подписку");
+    const addPublication = element("button", "gp-secondary", "Добавить GoCB");
+    const addSubscription = element("button", "gp-secondary", "Подписаться на GoCB");
     const refresh = element("button", "gp-secondary", "Обновить потоки");
     const picker = element("select");
     const pickerLabel = element("label", "gp-field");
@@ -3678,7 +3678,7 @@
       const datasetRows = datasetTable.createTBody();
       scrolling.append(datasetTable);
       dataset.append(scrolling);
-      const addField = element("button", "gp-secondary", "+ Поле DataSet");
+      const addField = element("button", "gp-secondary", "Добавить сигнал");
       const deleteFields = new Set();
       const datasetActions = element("div", "gp-editor-tabs");
       const generatorToggle = element("button", "gp-secondary", "Сгенерировать поля");
@@ -3845,7 +3845,7 @@
     const publisherList = element("div", "gp-form-fields");
     publisherList.dataset.editor = "publisher";
     const actions = element("div", "gp-editor-tabs");
-    const openBatch = element("button", "gp-secondary", "+ Публикации пакетом");
+    const openBatch = element("button", "gp-secondary", "Добавить GoCB пакетом");
     openBatch.type = "button";
     openBatch.setAttribute("aria-expanded", "false");
     actions.append(addPublication, openBatch);
@@ -3859,7 +3859,7 @@
     };
     const batchRows = element("div", "gp-form-fields");
     const groups = [];
-    const addGroup = element("button", "gp-secondary", "+ Группа DataSet");
+    const addGroup = element("button", "gp-secondary", "Добавить группу DataSet");
     const submitBatch = element("button", "gp-primary", "Добавить публикации в черновик");
     const batchStatus = element("p", "gp-result");
     batchStatus.setAttribute("role", "status");

@@ -21,6 +21,23 @@
     btn.onclick = fn;
     return btn;
   }
+  function ovsGuide(signal) {
+    const guide=el("details","gs-ovs-help"), toggle=el("summary","","Памятка");
+    const panel=el("section","gs-help-panel"), list=el("ol");
+    toggle.setAttribute("aria-label","Памятка. Порядок настройки OVS");
+    for (const [title,description] of [
+      ["Выберите объект в дереве","«Общий профиль сети» задаёт параметры всех рабочих выходов. Правка отдельного порта создаёт исключение. VLAN, policing и зеркало настраиваются на мосте или порте."],
+      ["Проверьте режим расчёта","В режиме «Авто» изменение скорости порта пересчитывает буфер и HTB burst/cburst. Правка байтов в блоке «Параметры Linux tc и offload» переводит соответствующую группу в режим «Вручную». При смене скорости её значения сохраняются."],
+      ["Примените черновик","Откройте «Показать изменения», проверьте diff и флажок перезаписи исключений общего профиля. Вернитесь к параметрам и нажмите «Применить»."],
+      ["Сверьте результат","Во вкладке «Факт в ядре и паспорт» проверьте фактические параметры Linux и OVS, состояние offload, привязку Port.qos и живые дельты счётчиков Q0–Q3."],
+    ]) {
+      const step=el("li");step.append(el("strong","",title),el("p","",description));list.append(step);
+    }
+    panel.append(el("h2","","Порядок настройки OVS"),list);guide.append(toggle,panel);
+    document.addEventListener("pointerdown",e=>{if(guide.open && !guide.contains(e.target))guide.open=false;},{signal});
+    guide.addEventListener("keydown",e=>{if(e.key==="Escape" && guide.open){guide.open=false;toggle.focus();}});
+    return guide;
+  }
   function endpoints(project, call, signal) {
     return (path, data) => call("/panel/" + encodeURIComponent(project) + path +
       (data !== undefined && !new URL(path, location.origin).searchParams.has("stand")
@@ -110,7 +127,8 @@
     const pendingDevices=new Map();
     const shell=el("section","gs-shell"), tree=el("nav","gs-tree"), right=el("section","gs-work");
     const sidebar=el("aside","gs-sidebar"), mapHost=el("section","gs-map");
-    const header=el("header","gs-header"), heading=el("h1");
+    const header=el("header","gs-header"), heading=el("h1"), guide=ovsGuide(controller.signal);
+    guide.hidden=true;
     const headingBlock=el("div","gs-heading"), system=el("small","gs-ifname");
     const children=el("nav","gs-tabs"), banners=el("div","gs-banners");
     const body=el("div","gs-content"), footer=el("footer","gs-footer");
@@ -121,7 +139,7 @@
     body.setAttribute("aria-label","Параметры выбранного объекта");
     footer.setAttribute("aria-label","Действия с выбранным объектом");
     footText.append(scope,count); footer.append(footText,cancel,preview,apply);
-    headingBlock.append(heading,system); header.append(headingBlock); right.append(header,banners,children,body,footer);
+    headingBlock.append(heading,system); header.append(headingBlock,guide); right.append(header,banners,children,body,footer);
     sidebar.append(tree,mapHost); shell.append(sidebar,right);
     host.classList.add("gs-page"); host.append(shell);
     body.textContent="Чтение параметров стенда…";
@@ -264,6 +282,7 @@
     }
     function paintHeader() {
       heading.textContent=label(); children.replaceChildren();
+      guide.hidden=!network();guide.open=false;
       system.textContent=target?.port?T.port(data.stand,target.port,data.matrix).system:
         network() && section==="vlan"?ovsNode()?.bridge || "":"";
       system.hidden=!system.textContent;
@@ -379,7 +398,16 @@
           const checked=await prepare();
           if(!alive() || attempt!==seq || !d.open)return;
           plan=checked;result.replaceChildren();
-          if(checked.rows.length)result.append(table(checked.rows));else result.append(el("p","","Заданные параметры совпадают."));
+          if(checked.rows.length)result.append(table(checked.rows));
+          for(const group of checked.datasetGroups || []) {
+            const details=el("details","gs-dataset-diff"), summary=el("summary"), hint=el("span","gs-detail-hint","Показать подробности");
+            details.dataset.added=group.added;details.dataset.removed=group.removed;
+            summary.append(el("strong","",group.scope+" · DataSet"),document.createTextNode(" · добавлено "+group.added+" / удалено "+group.removed+" строк "),hint);
+            details.append(summary,table(group.rows));
+            details.addEventListener("toggle",()=>{hint.textContent=details.open?"Скрыть подробности":"Показать подробности";});
+            result.append(details);
+          }
+          if(!checked.rows.length && !checked.datasetGroups?.length)result.append(el("p","","Заданные параметры совпадают."));
           for(const w of checked.warnings || []) result.append(el("p","gs-warn",T.message(data.stand,w,data.matrix)));
           const det=el("details");det.append(el("summary","","Технический diff"),el("pre","",JSON.stringify(checked.raw,null,2)));result.append(det);
           const close=button(after?"Подтвердить и перейти":"К параметрам",()=>{d.close();if(after)execute(after);},"gs-action");result.append(close);

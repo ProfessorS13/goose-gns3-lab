@@ -32,6 +32,11 @@
 .gs-reference-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:8px 14px; }
 .gs-reference textarea { box-sizing:border-box; width:100%; min-width:0; field-sizing:content; resize:vertical; overflow-wrap:anywhere; font:inherit; line-height:1.35; padding:6px; border:1px solid #aebfc8; border-radius:4px; }
 .gs-dataset td { vertical-align:middle; }
+.gs-dataset-tools { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); align-items:start; gap:5px 16px; margin:9px 0; }
+.gs-dataset-tools details { min-width:0; border-top:1px solid #dfe7ed; }
+.gs-dataset-tools summary { padding:6px 0; font-weight:600; color:#294e69; cursor:pointer; }
+.gs-dataset-tools .gs-object-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr)); }
+.gs-batch-capacity, .gs-batch-preview { margin:5px 0; font-size:13px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .gs-dataset .gp-field > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .gs-dataset .gp-field input, .gs-dataset .gp-field select { width:100%; box-sizing:border-box; }
 .gs-object-block > .gp-error:empty { display:none; }
