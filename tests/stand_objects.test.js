@@ -212,13 +212,44 @@ test("arbitrary veth names resolve to switches; bridge writes preserve the exist
 test("topology previews are write-free and cannot be mixed with OVSDB settings",async()=>{
   const ctx=bridgeContext(),calls=[];
   ctx.request=async(...args)=>{calls.push(args);return {};};
-  ctx.value.operation={kind:"rename",name:"tap-custom",previous:"tap-custom",label:"Линия"};
+  ctx.value.operation={kind:"add",name:"tap-custom"};
   const preview=await ui.prepare(ctx);
   assert.equal(calls.length,0);
   await ui.apply(ctx,preview);
-  assert.deepEqual(calls, [["/node/ovs-left/ovs-port-rename",{name:"tap-custom",previous:"tap-custom",label:"Линия"}]]);
+  assert.deepEqual(calls, [["/node/ovs-left/ovs-port",{name:"tap-custom"}]]);
   ctx.value.config.ports.interA.tag=10;
   await assert.rejects(ui.prepare(ctx),/по отдельности/);
+});
+test("bridge port removal uses the reviewed interface and refuses busy, referenced or permanent ports",async()=>{
+  const ctx=bridgeContext(),calls=[];
+  ctx.request=async(...args)=>{calls.push(args);};
+  ctx.detail.port_inventory.push({name:"tap-extra",in_cloud:true,peers:[],removable:true});
+  ctx.detail.port_inventory[0].in_cloud=true;
+  ctx.value.operation={kind:"remove",name:"tap-extra"};
+  const plan=await ui.prepare(ctx);
+  ctx.detail.port_inventory[1].peers.push({name:"Device"});
+  await assert.rejects(ui.apply(ctx,plan),/отсоедините/);
+  ctx.detail.port_inventory[1].peers=[];
+  ctx.matrix.ports.push({port:"tap-extra",config:{enabled:true}});
+  await assert.rejects(ui.prepare(ctx),/QoS/);
+  ctx.matrix.ports.pop();
+  ctx.base.config.mirror={output:"tap-extra",ingress:["interA"],egress:[]};
+  ctx.value.config.mirror=copy(ctx.base.config.mirror);
+  await assert.rejects(ui.prepare(ctx),/зеркала/);
+  ctx.base.config.mirror=ctx.value.config.mirror=null;
+  ctx.detail.port_inventory[0].in_cloud=false;
+  await assert.rejects(ui.prepare(ctx),/хотя бы один/);
+  ctx.detail.port_inventory[0].in_cloud=true;
+  ctx.lock={blocked:true};
+  await assert.rejects(ui.apply(ctx,plan),/блокировка/);
+  ctx.lock={blocked:false,status_known:true};
+  assert.equal(calls.length,0);
+  await ui.apply(ctx,plan);
+  assert.deepEqual(calls,[["/node/ovs-left/ovs-port-remove",{name:"tap-extra"}]]);
+  ctx.value.operation={kind:"remove",name:"interA"};
+  assert.match(ui.validate(ctx).join(" "),/дополнительный TAP/);
+  ctx.value.operation={kind:"rename",name:"tap-extra"};
+  assert.match(ui.validate(ctx).join(" "),/создание и удаление/);
 });
 test("dock rate comes from measured TX counters, tolerates repeated paint, pauses and resets",()=>{
   const reading=(at,n)=>ui.portRate("n","new-egress",{sampled_at:at,ports:{"new-egress":{tx_bytes:n}}});

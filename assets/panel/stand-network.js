@@ -422,6 +422,7 @@
       parent.append(headline);
       disclosure.append(summary);
       const details = el("div", "gs-net-implementation"), columns = el("div", "gs-net-impl-grid");
+      if (opts.portInfo) details.append(el("small","gp-muted",opts.portInfo.system));
       disclosure.append(details); details.append(columns);
       bufferControls(columns);
       const htb = el("section", "gs-net-card");
@@ -487,8 +488,14 @@
     }
     draw();
   }
-  function facts(host, {rows = [], profiles = [], baseline, onBaseline, counters}) {
+  function facts(host, {rows = [], profiles = [], baseline, onBaseline, counters, stand, matrix}) {
     const root = el("div", "gs-net"), scope = new Set(rows.map(r => r.port));
+    const portCell = row => {
+      const t = (globalThis.GooseTopology || require("./stand-topology.js")).port(stand,row.port,matrix || {ports:rows});
+      const box = el("span","gs-port-caption",t.label);
+      box.append(el("small","gp-muted",t.system));
+      return box;
+    };
     const latest = counters?.ports || {};
     const buttonRow = el("div", "gs-net-actions"), frozen = counters?.paused || !counters?.ports;
     const capture = button("Зафиксировать начало дельты", () => {
@@ -506,7 +513,7 @@
       const flows = actual.openflow_rules, flow = actual.openflow_normal ? "actions=NORMAL" : "unknown / drift";
       const rule = el("span", "", flow);
       rule.title = Array.isArray(flows) ? flows.join("\n") : String(flows ?? "");
-      flags.append(gridRow(el("tr"), [row.port, ...values, actual.effective?.ovs_priority_tags?.value ?? "unknown",
+      flags.append(gridRow(el("tr"), [portCell(row), ...values, actual.effective?.ovs_priority_tags?.value ?? "unknown",
         actual.ovs_qos == null ? "unknown" : JSON.stringify(actual.ovs_qos), rule]));
     }
     root.append(el("h4", "", "Загрузка выхода на L1"));
@@ -522,7 +529,7 @@
         cell.title = "Интервал "+fmt(w.interval_ns / 1e6)+" мс · "+fmt(w.tx_bytes)+" Б + 24 Б × "+fmt(w.tx_packets)+" кадров";
         return cell;
       });
-      loadTable.append(gridRow(el("tr"), [row.port, ...cells]));
+      loadTable.append(gridRow(el("tr"), [portCell(row), ...cells]));
     }
     root.append(el("h4", "", "Счётчики рабочих выходов"));
     const traffic = table(root, ["Выход", "Полоса", "Байты", "Кадры", "Сбросы"]);
@@ -538,16 +545,16 @@
           if (!Number.isFinite(old) || value < old) return fmt(value) + " · Δ неизвестна";
           return fmt(value) + " · Δ " + fmt(value-old);
         });
-        traffic.append(gridRow(el("tr"), [port, key, ...numbers]));
+        traffic.append(gridRow(el("tr"), [portCell(row), key, ...numbers]));
       }
-      if (!Object.keys(bands).length) traffic.append(gridRow(el("tr"), [port, "—", "unknown", "unknown", "unknown"]));
+      if (!Object.keys(bands).length) traffic.append(gridRow(el("tr"), [portCell(row), "—", "unknown", "unknown", "unknown"]));
     }
     const passport = el("section", "gs-net-passport");
     passport.append(el("h4", "", "Паспорт модели · только чтение"));
     const records = table(passport, ["Выход", "Модель", "Прошивка", "Среда", "Паспортная скорость"]);
     for (const row of rows) {
       const cfg = row.config || {}, model = profiles?.find(x => x.id === cfg.profile_id);
-      records.append(gridRow(el("tr"), [row.port, model?.model || cfg.profile_id || "unknown",
+      records.append(gridRow(el("tr"), [portCell(row), model?.model || cfg.profile_id || "unknown",
         model?.firmware || "unknown", cfg.media || "unknown", cfg.speed_mbps == null ? "unknown" : relabel(cfg.speed_mbps, "Мбит/с")]));
     }
     root.append(passport);

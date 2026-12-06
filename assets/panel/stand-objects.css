@@ -35,3 +35,6 @@
 .gs-dataset .gp-field > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .gs-dataset .gp-field input, .gs-dataset .gp-field select { width:100%; box-sizing:border-box; }
 .gs-object-block > .gp-error:empty { display:none; }
+.gs-port-caption { display:inline-flex; flex-direction:column; gap:2px; }
+.gs-port-caption small { font-size:11px; overflow-wrap:anywhere; }
+.gs-port-management-row { display:flex; align-items:center; gap:12px; margin-top:8px; }

@@ -3,6 +3,7 @@
   "use strict";
   const N = window.GooseStandNetwork;
   const O = window.GooseStandObjects;
+  const T = window.GooseTopology;
   const clone = value => value == null ? value : structuredClone(value);
   const pendingLock = () => ({blocked:true, status_known:false, reason:"Проверяем измерительную блокировку…"});
   const tabs = {queues:"Очереди и приоритеты", vlan:"Порты, VLAN и зеркало", facts:"Факт в ядре и паспорт"};
@@ -98,16 +99,19 @@
   }
 
   function mount(host, options) {
-    const {project, call, objectId} = options;
+    const {project, call, objectId, port:initialPort} = options;
     const controller = new AbortController();
     const request = endpoints(project, call, controller.signal);
     let data, target, detail, base, value, errors=[], plan, overwrite=false, baseline=null;
     let section="queues", focusBridge, busy=false, loading=true, generation=0, stopPoll, modal, active=true;
-    let uiState={}, catalog=null, peerTelemetry={}, telemetryAt=0;
+    let uiState={}, catalog=null, peerTelemetry={}, telemetryAt=0, mapTelemetry={}, mapAt=0, mapRequest=null;
     let lock=pendingLock(), counters=null, lastMessage="", badMessage=false;
     const expanded = new Set();
+    const pendingDevices=new Map();
     const shell=el("section","gs-shell"), tree=el("nav","gs-tree"), right=el("section","gs-work");
+    const sidebar=el("aside","gs-sidebar"), mapHost=el("section","gs-map");
     const header=el("header","gs-header"), heading=el("h1");
+    const headingBlock=el("div","gs-heading"), system=el("small","gs-ifname");
     const children=el("nav","gs-tabs"), banners=el("div","gs-banners");
     const body=el("div","gs-content"), footer=el("footer","gs-footer");
     const footText=el("div","gs-foot-info"), scope=el("strong"), count=el("span");
@@ -117,11 +121,24 @@
     body.setAttribute("aria-label","Параметры выбранного объекта");
     footer.setAttribute("aria-label","Действия с выбранным объектом");
     footText.append(scope,count); footer.append(footText,cancel,preview,apply);
-    header.append(heading); right.append(header,banners,children,body,footer); shell.append(tree,right);
+    headingBlock.append(heading,system); header.append(headingBlock); right.append(header,banners,children,body,footer);
+    sidebar.append(tree,mapHost); shell.append(sidebar,right);
     host.classList.add("gs-page"); host.append(shell);
     body.textContent="Чтение параметров стенда…";
 
     const alive = () => active && shell.isConnected;
+    const map=window.GooseStandMap.mount(mapHost,{
+      onNavigate:({port,node,tab})=>{
+        if(port)navigate({kind:"port",port},"queues",data.stand.ports[port]?.bridge);
+        else {
+          const n=nodeById(node);
+          if(!n)return;
+          if(n.kind==="ovs")navigate({kind:"common"},"vlan",n.bridge);
+          else navigate({kind:"node",id:n.id},tab || (n.kind==="device"?"publications":n.kind));
+        }
+      },
+      onView:()=>{if(map.watching())refreshMap();}
+    });
     const rowFor = () => data?.matrix.ports.find(r => r.port === target?.port);
     const nodeById = id => data?.nodes.find(n => n.id === id);
     const bridgeNode = bridge => data?.nodes.find(n => n.kind === "ovs" && n.bridge === bridge);
@@ -176,30 +193,33 @@
         const box=el("details","gs-warn"); box.append(el("summary","","Preflight · замечаний: "+issues.length));
         for (const msg of issues) {
           const r=data.matrix.ports.find(r => msg.includes(r.port));
-          box.append(r ? button(msg,()=>navigate({kind:"port",port:r.port},"facts"),"gs-issue") : el("p","",msg));
+          const text=T.message(data.stand,msg,data.matrix);
+          box.append(r ? button(text,()=>navigate({kind:"port",port:r.port},"facts"),"gs-issue") : el("p","",text));
         }
         banners.append(box);
       }
-      if (lastMessage) { const msg=el("div",badMessage?"gs-error":"gs-success",lastMessage); msg.setAttribute("role","status"); banners.append(msg); }
+      if (lastMessage) { const msg=el("div",badMessage?"gs-error":"gs-success",data?T.message(data.stand,lastMessage,data.matrix):lastMessage); msg.setAttribute("role","status"); banners.append(msg); }
     }
     function label() {
       if (!target) return "Настройка стенда";
       if (!network()) return selectedNode()?.name || "Узел";
-      if (section==="vlan") return target.kind==="port" ? "Порт "+target.port : "Мост "+(ovsNode()?.name || "—");
-      return target.kind==="port" ? "Порт "+target.port : "Общий профиль сети";
+      if (target.kind==="port") return T.port(data.stand,target.port,data.matrix).label;
+      if (section==="vlan") return ovsNode()?.name || "Мост";
+      return "Общий профиль сети";
     }
     function paintFooter() {
       scope.textContent = !target ? "" : section==="vlan" && network() ? label()+" (VLAN/зеркало)"
         : target.kind==="common" ? label()+" ("+data.matrix.ports.length+" выходов)"
-        : target.kind==="port" ? label()+" (исключение)" : "Устройство "+label();
+        : label();
       const ro=readonly(), k=changes().length;
       count.textContent=ro?"Только чтение":"Изменено полей: "+k;
       count.dataset.count=String(k);
       for (const b of [cancel,preview,apply]) b.hidden=ro;
       cancel.disabled=busy || (!k && !errors.length && !plan);
       const canChoose=target?.kind==="common" && isQos() && exceptionRows().length>0;
-      preview.disabled=busy || !!errors.length || (!k && !canChoose);
+      preview.disabled=busy || !!errors.length || (!k && !canChoose) || (!!value?.operation && blocked(lock));
       apply.disabled=busy || blocked(lock) || !!errors.length || !plan || (!k && !(canChoose && overwrite));
+      for (const control of body.querySelectorAll("[data-port-stage]")) control.disabled=blocked(lock) || busy || control.dataset.portUnavailable==="true";
     }
     function paintTree() {
       tree.replaceChildren(el("h2","","Объекты проекта"));
@@ -216,15 +236,15 @@
         const row=el("div","gs-bridge-row");
         const toggle=button(expanded.has(n.bridge)?"▾":"▸",()=>{ expanded.has(n.bridge)?expanded.delete(n.bridge):expanded.add(n.bridge);paintTree(); },"gs-toggle");
         toggle.setAttribute("aria-label","Порты "+n.name); toggle.setAttribute("aria-expanded",expanded.has(n.bridge));
-        row.append(toggle); entry(row,n.name,n.bridge,network() && focusBridge===n.bridge,
+        row.append(toggle); entry(row,n.name,n.bridge,target?.kind==="common" && section==="vlan" && focusBridge===n.bridge,
           ()=>navigate({kind:"common"},"vlan",n.bridge)); tree.append(row);
         if (expanded.has(n.bridge)) for (const r of data.matrix.ports.filter(r=>r.bridge===n.bridge)) {
           const state=N.portState(r);
-          const peer=nodeById(data.stand.ports?.[r.port]?.peer_node_id)?.name || r.peer;
-          const portButton=entry(tree,peer || r.port,state==="exception"?"Исключение":state==="ok"?"OK":"Drift",target?.port===r.port,
+          const info=T.port(data.stand,r.port,data.matrix);
+          const portButton=entry(tree,info.tree,state==="exception"?"Исключение":state==="ok"?"OK":"Drift",target?.port===r.port,
             ()=>navigate({kind:"port",port:r.port},network()?section:"queues",n.bridge),"gs-port gs-"+state);
           portButton.dataset.port=r.port;
-          if(peer)portButton.firstElementChild.append(el("small","gs-ifname"," ("+r.port+")"));
+          portButton.title=info.label+" ("+info.system+")";
         }
       }
       for (const [kind,title] of [["device","Устройства GOOSE"],["background","Генератор фона"],["other","Прочие узлы"]]) {
@@ -235,9 +255,18 @@
           : n.background?.state==="idle"?"Простой":n.background?.state==="running"?"Работает":n.status,target?.id===n.id,
           ()=>navigate({kind:"node",id:n.id},kind==="device"?"publications":kind));
       }
+      paintMap();
+    }
+    function paintMap() {
+      if (data) map.update({stand:data.stand,matrix:data.matrix,telemetry:mapTelemetry,
+        selectedNode:target?.kind==="node"?target.id:target?.kind==="common" && section==="vlan"?ovsNode()?.id:null,
+        selectedPort:target?.port});
     }
     function paintHeader() {
       heading.textContent=label(); children.replaceChildren();
+      system.textContent=target?.port?T.port(data.stand,target.port,data.matrix).system:
+        network() && section==="vlan"?ovsNode()?.bridge || "":"";
+      system.hidden=!system.textContent;
       const available=network()?tabs:selectedNode()?.kind==="device"?deviceTabs:{};
       children.hidden=!Object.keys(available).length;
       for(const [id,title] of Object.entries(available)) {
@@ -248,7 +277,7 @@
       body.replaceChildren();
       if (loading) { body.textContent="Чтение параметров…";return; }
       if (section==="facts" && network()) {
-        N.facts(body,{rows:rowFor()?[rowFor()]:data.matrix.ports,profiles:detail?.profiles || [],counters,baseline,
+        N.facts(body,{stand:data.stand,matrix:data.matrix,rows:rowFor()?[rowFor()]:data.matrix.ports,profiles:detail?.profiles || [],counters,baseline,
           onBaseline:v=>{baseline=v;paintBody();}});return;
       }
       if (!isQos()) {
@@ -256,7 +285,7 @@
       }
       if(!value || rowFor()?.unmanaged) {body.textContent="Выход отсутствует в проверенной матрице проекта. Доступен осмотр состояния."; return;}
       const r=rowFor(), priorityTags=(r?.status.effective?.ovs_priority_tags?.value) || (value.offload_profile==="measurement"?"always":null);
-      N.editor(body,{config:value,standard:standard(),common:common(),portScope:!!r,exception:!!r?.exception,priorityTags,
+      N.editor(body,{config:value,standard:standard(),common:common(),portScope:!!r,portInfo:r?T.port(data.stand,r.port,data.matrix):null,exception:!!r?.exception,priorityTags,
         uiState,onChange:(next,issues)=>{value=next;errors=issues||[];plan=null;lastMessage="";paintFooter();paintBanners();}});
     }
     async function select(t, tab, bridge) {
@@ -272,7 +301,7 @@
         let fresh=null;
         let nextCatalog=null, nextTelemetry={};
         if (address && t.kind==="node" && n.kind==="device") {
-          [fresh,nextCatalog,nextTelemetry]=await Promise.all([request(address),request("/streams"),readSubscribers(n)]);
+          [fresh,nextCatalog,nextTelemetry]=await Promise.all([readDevice(n),request("/streams"),readSubscribers(n)]);
         } else if (address && section==="vlan") fresh=await request(address);
         if (address && network() && section==="facts") fresh=await request(address+"/qos");
         if(ticket!==generation || !alive())return;
@@ -330,14 +359,14 @@
       if(errors.length)throw Error(errors.join("\n"));
       if (!isQos()) return O.prepare(ctx());
       const command=qosRequest(), raw=await request(command.url,{...command.body,preview:true});
-      const rows=raw.diff.flatMap(r=>N.diff(r.before||{},r.after||{},r.port));
+      const rows=raw.diff.flatMap(r=>N.diff(r.before||{},r.after||{},T.port(data.stand,r.port,data.matrix).label));
       return {command,raw,rows:rows.length ? rows : changes(),warnings:raw.measurement_warnings || []};
     }
     async function showPreview(after=null) {
       if(busy)return;
       const d=dialog("Предпросмотр изменений"), result=el("div"), choices=exceptionRows();
       if(target.kind==="common" && isQos() && choices.length) {
-        d.append(el("p","","Индивидуальные профили: "+choices.map(r=>r.port).join(", ")));
+        d.append(el("p","","Индивидуальные профили: "+choices.map(r=>T.port(data.stand,r.port,data.matrix).label).join(", ")));
         const l=el("label","gs-overwrite"),c=el("input");c.type="checkbox";c.checked=overwrite;
         l.append(c,document.createTextNode("Перезаписать "+choices.length+" исключений (вернуть их к общему профилю)"));d.append(l);
         c.onchange=()=>{overwrite=c.checked;plan=null;refresh();};
@@ -351,7 +380,7 @@
           if(!alive() || attempt!==seq || !d.open)return;
           plan=checked;result.replaceChildren();
           if(checked.rows.length)result.append(table(checked.rows));else result.append(el("p","","Заданные параметры совпадают."));
-          for(const w of checked.warnings || [])result.append(el("p","gs-warn",w));
+          for(const w of checked.warnings || []) result.append(el("p","gs-warn",T.message(data.stand,w,data.matrix)));
           const det=el("details");det.append(el("summary","","Технический diff"),el("pre","",JSON.stringify(checked.raw,null,2)));result.append(det);
           const close=button(after?"Подтвердить и перейти":"К параметрам",()=>{d.close();if(after)execute(after);},"gs-action");result.append(close);
         } catch(e) { if(d.open && attempt===seq) {plan=null;result.replaceChildren(el("p","gs-error",e.message));showError(e);} }
@@ -377,26 +406,50 @@
       } catch(e) {plan=null;showError(e);}
       finally {busy=false;if(alive()){paintFooter();paintBanners();}}
     }
+    function readDevice(n) {
+      if (!pendingDevices.has(n.id)) {
+        const fresh=request("/node/"+encodeURIComponent(n.id)).finally(()=>pendingDevices.delete(n.id));
+        pendingDevices.set(n.id,fresh);
+      }
+      return pendingDevices.get(n.id);
+    }
+    async function readTelemetry(nodes) {
+      return Object.fromEntries(await Promise.all(nodes.map(async n=>{
+        try { return [n.id,(await readDevice(n)).telemetry]; }
+        catch { return [n.id,null]; }
+      })));
+    }
+    async function refreshMap() {
+      if (!map.watching() || !data || blocked(lock) || document.hidden || !alive() || mapRequest || Date.now()-mapAt<2000) return;
+      const current=data;
+      const receivers=data.nodes.filter(n=>n.kind==="device" && n.status==="started" && n.config?.subscriptions?.length);
+      mapAt=Date.now();
+      mapRequest=readTelemetry(receivers);
+      try {
+        const result=await mapRequest;
+        if(alive() && current===data && map.watching() && !blocked(lock)) {mapTelemetry=result;paintMap();}
+      } finally {mapRequest=null;}
+    }
     function readSubscribers(publisher) {
       const pubs = new Set((publisher.config?.publications || []).map(p=>p.stream_id));
       const peers = data.nodes.filter(n=>n.config?.subscriptions?.some(s=>
         s.publisher===publisher.config?.device?.device_id && pubs.has(s.stream_id)));
-      return Promise.all(peers.map(async n=>{
-        try { return [n.id,(await request("/node/"+encodeURIComponent(n.id))).telemetry]; }
-        catch { return [n.id,null]; }
-      })).then(Object.fromEntries);
+      return readTelemetry(peers);
     }
     async function init() {
       data=await inventory(request); if(!alive())return;
       const n=nodeById(objectId);
-      await select(n && n.kind!=="ovs"?{kind:"node",id:n.id}:{kind:"common"},n?.kind==="device"?"publications":n && n.kind!=="ovs"?n.kind:"queues",n?.bridge);
+      if(initialPort && data.matrix.ports.some(r=>r.port===initialPort))
+        await select({kind:"port",port:initialPort},"queues",data.stand.ports?.[initialPort]?.bridge);
+      else await select(n && n.kind!=="ovs"?{kind:"node",id:n.id}:{kind:"common"},n?.kind==="device"?"publications":n && n.kind!=="ovs"?n.kind:"queues",n?.bridge);
       if(!alive())return;
       stopPoll=poll(request,async found=>{
         lock=found;paintBanners();paintFooter();
+        const observed=refreshMap();
         if (!blocked(lock) && !loading && !busy && target?.kind==="node" && selectedNode()?.kind==="device" && Date.now()-telemetryAt>=2000) {
           const ticket=generation,n=selectedNode();telemetryAt=Date.now();
           try {
-            const [device,peers]=await Promise.all([request("/node/"+encodeURIComponent(n.id)),readSubscribers(n)]);
+            const [device,peers]=await Promise.all([readDevice(n),readSubscribers(n)]);
             if(ticket===generation && alive() && detail) { detail.telemetry=device.telemetry;peerTelemetry=peers;O.refreshTelemetry(body,ctx()); }
           } catch { if(ticket===generation && alive() && detail) {detail.telemetry={available:false};peerTelemetry={};O.refreshTelemetry(body,ctx());} }
         }
@@ -410,6 +463,7 @@
           catch {counters=null;}
           if(alive() && section==="facts")paintBody();
         }
+        await observed;
       },alive);
     }
     init().catch(e=>{if(alive()){body.textContent="Данные стенда недоступны.";showError(e);}});

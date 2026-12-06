@@ -4,7 +4,24 @@ html:not([style*="crosshair"]) body:not(.gp-native-gns3):has(button.selection-bu
 }
 svg#map.gp-grabbing, svg#map.gp-grabbing * { cursor: grabbing !important; }
 .gp-link-label, .gp-link-label * { pointer-events: none; }
-.gp-kernel-link, .gp-kernel-link * { pointer-events: none; }
+.gp-kernel-link { cursor:pointer; }
+.gp-kernel-link .gp-veth-stroke { fill:none;stroke:#428177;stroke-width:2px;vector-effect:non-scaling-stroke;pointer-events:none; }
+.gp-kernel-link :is(.gp-link-label,.gp-link-label *) { pointer-events:all;cursor:pointer; }
+.gp-kernel-link:is(:hover,:focus-visible,[aria-pressed="true"]) .gp-veth-stroke { stroke:#095c9c;stroke-width:4px; }
+.gp-kernel-link:is(:hover,:focus-visible,[aria-pressed="true"]) .gp-link-label rect { fill:#d7efff;stroke:#2174a4; }
+.gs-kernel-dock { box-sizing:border-box;width:min(385px,calc(100vw - 24px));color:#203748;font:14px/1.45 "Segoe UI",sans-serif; }
+.gs-kernel-dock header { display:flex;align-items:center;justify-content:space-between; }
+.gs-kernel-dock h2,.gs-kernel-dock h3,.gs-kernel-dock p { margin:0; }
+.gs-kernel-dock .gs-kernel-close { margin:0;min-height:28px;padding:0 8px; }
+.gs-kernel-dock .gs-kernel-meta,.gs-kernel-direction small { color:#526975;font-size:12px; }
+.gs-kernel-direction { border-top:1px solid #d4dfe3;margin-top:12px;padding-top:10px; }
+.gs-kernel-direction h3 { font-size:15px; }
+.gs-kernel-direction dl { display:grid;grid-template-columns:110px 1fr;gap:4px;margin:9px 0 4px; }
+.gs-kernel-direction dd { margin:0;font-variant-numeric:tabular-nums; }
+.gs-kernel-direction [data-field="drops"] { display:flex;gap:7px;flex-wrap:wrap;font-size:12px; }
+.gs-kernel-direction [data-state="ok"] { color:#12644c; }
+.gs-kernel-direction [data-state="exception"] { color:#855900; }
+.gs-kernel-direction [data-state="drift"] { color:#a4352e; }
 .gp-link-hit {
   fill: none; stroke: transparent; stroke-width: 18px; stroke-linecap: round;
   vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer;

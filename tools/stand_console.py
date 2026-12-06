@@ -167,9 +167,11 @@ def port_topology(panel, nodes, bridges, qdiscs=None):
             ports[tap] = {"node_id": end["node_id"], "peer_node_id": other["node_id"],
                           "bridge": panel.switch_bridge(end["node_id"])}
     # Include mapped outputs without a link so the console can report a missing peer.
-    for (node_id, _), tap in mappings.items():
+    for (node_id, number), tap in mappings.items():
         if tap in outputs and node_id in switches and tap not in ports:
             ports[tap] = {"node_id": node_id, "bridge": panel.switch_bridge(node_id), "peer_node_id": None}
+        if tap in ports and ports[tap]["node_id"] == node_id:
+            ports[tap]["port_number"] = number
     interfaces = json.loads(subprocess.check_output(["ip", "-j", "-d", "link", "show"], timeout=3))
     links = []
     for a,b in kernel_pairs(interfaces, outputs, Path("/sys/class/net")):
@@ -177,7 +179,7 @@ def port_topology(panel, nodes, bridges, qdiscs=None):
         for port,peer in ((a,b),(b,a)):
             bridge = outputs[port]["bridge"]
             node = bridges[bridge]
-            ports[port] = {"node_id":node, "bridge":bridge, "peer_node_id":bridges[outputs[peer]["bridge"]]}
+            ports.setdefault(port, {}).update(node_id=node, bridge=bridge, peer_node_id=bridges[outputs[peer]["bridge"]])
             ends.append({"node_id":node,"bridge":bridge,"name":names[node],"tap":port})
         identity = str(uuid5(UUID(panel.args.project), "/".join(["veth",*sorted([a,b])])))
         links.append({"id":identity,"ends":ends})
@@ -205,6 +207,8 @@ def inventory(panel, terminal):
     for row in nodes:
         item = row["node_id"]
         data = {k: row[k] for k in ("node_id", "name", "node_type", "status")}
+        if all(type(row.get(axis)) in (int, float) for axis in ("x", "y")):
+            data.update(x=row["x"], y=row["y"])
         data["kind"] = "other"
         if item in switches:
             data.update(kind="ovs", bridge=node_bridges.get(item) or panel.switch_bridge(item))
@@ -242,6 +246,11 @@ def interface_counters(ports, qdiscs, sys_net):
                 band = int(parent.split(":")[1], 16) - 1
                 queues[f"Q{band}"] = {k:row.get(k) for k in ("packets", "bytes", "drops")}
         entry = {"drops": root.get("drops"), "queues": queues}
+        try:
+            carrier = (sys_net / port / "carrier").read_text().strip()
+            entry["carrier"] = int(carrier) if carrier in ("0", "1") else None
+        except OSError:
+            entry["carrier"] = None
         for field in ("tx_bytes", "tx_packets"):
             try:
                 entry[field] = int((sys_net / port / "statistics" / field).read_text())

@@ -2,6 +2,15 @@
 (() => {
   "use strict";
   const copy = value => structuredClone(value);
+  const topology = globalThis.GooseTopology || (typeof require === "function" && require("./stand-topology.js"));
+  function portInfo(ctx, name) {
+    return topology.port({...ctx.stand,nodes:ctx.stand?.nodes || ctx.nodes},name,ctx.matrix);
+  }
+  function portCaption(ctx, name) {
+    const info = portInfo(ctx,name), box = el("span",info.label,"gs-port-caption");
+    box.append(el("small",info.system,"gp-muted"));
+    return box;
+  }
   const unknown = "Нет данных";
   const labels = {
     mode:"Режим VLAN", tag:"VID", trunks:"Разрешённые VID", priority_tags:"Вывод priority-tagged кадров",
@@ -124,14 +133,16 @@
     const close = button("×",ctx.closeDock); close.setAttribute("aria-label","Закрыть карточку осмотра");
     head.append(el("h2",ctx.node.name),close); host.append(head);
     if (ctx.node.kind === "ovs") {
-      list(host,[["Мост",ctx.node.bridge],["Сеть проекта",ctx.summary || unknown]]);
+      list(host,[["Мост",ctx.node.name],["Системное имя",ctx.node.bridge],["Сеть проекта",ctx.summary || unknown]]);
       const body = table(host,["Порт · сосед","TX L2, Мбит/с","Сбросы"]);
       for (const r of ctx.matrix?.ports || []) {
         if (r.bridge !== ctx.node.bridge) continue;
         const c = ctx.counters?.ports?.[r.port];
         const speed = portRate(ctx.node.node_id ?? ctx.node.id,r.port,ctx.counters);
         const readable = speed == null ? (ctx.counters?.paused ? "Пауза" : "—") : speed.toLocaleString("ru-RU",{maximumFractionDigits:4});
-        cellRow(body,[r.port + " · " + (r.peer || unknown),readable,c?.drops ?? unknown]);
+        const row = body.insertRow();
+        row.insertCell().append(portCaption(ctx,r.port));
+        row.insertCell().textContent=readable; row.insertCell().textContent=c?.drops ?? unknown;
       }
     } else if (ctx.node.kind === "device") {
       list(host,devSummary(ctx.detail?.initial || ctx.node.config,ctx.detail?.telemetry));
@@ -154,7 +165,13 @@
   }
   function rows(ctx) {
     const out = [];
-    const push = (label,a,b) => out.push({object:ctx.node.name, parameter:label, before:format(a), after:format(b)});
+    const push = (label,a,b,object=ctx.node.name) => out.push({object, parameter:label, before:format(a), after:format(b)});
+    function mirrorValue(value) {
+      if (typeof value === "string") return portInfo(ctx,value).label;
+      if (Array.isArray(value)) return value.map(mirrorValue);
+      if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,mirrorValue(v)]));
+      return value;
+    }
     function walk(a,b,path) {
       if (same(a,b)) return;
       if (Array.isArray(a) && Array.isArray(b) && a.every(x => x && typeof x === "object") && b.every(x => x && typeof x === "object")) {
@@ -164,12 +181,17 @@
         if (a.length === b.length && a.every(x => next.has(key(x))) && !same(a.map(key),b.map(key))) push(path.join(" · ")+" · Порядок",a.map(key),b.map(key));
       } else if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
         for (const k of new Set([...Object.keys(a),...Object.keys(b)])) walk(a[k],b[k],[...path,labels[k] || k]);
-      } else push(path.join(" · "),a,b);
+      } else if (ctx.node.kind === "ovs" && path[0] === "ports" && path.length > 2) {
+        push(path.slice(2).join(" · "),a,b,portInfo(ctx,path[1]).label);
+      } else {
+        const portRef = ctx.node.kind === "ovs" && path[0] === labels.mirror;
+        push(path.join(" · "),portRef ? mirrorValue(a) : a,portRef ? mirrorValue(b) : b);
+      }
     }
     if (ctx.value.invalidText != null) push("JSON", "Корректный документ", ctx.value.invalidText);
     walk(ctx.base.config,ctx.value.config,[]);
     const op = ctx.value.operation;
-    if (op) push({add:"Создание порта",remove:"Удаление порта",rename:"Имя порта"}[op.kind], op.kind === "add" ? null : op.previous || op.name, op.kind === "remove" ? null : op.label || op.name);
+    if (op) push(op.kind==="add"?"Создание порта":"Удаление порта",op.kind==="add"?null:op.name,op.kind==="remove"?null:op.name);
     return out;
   }
   const affected = ctx => {
@@ -201,10 +223,14 @@
         result.push(`${pub.stream_id}: APPID ${hex(pub.goose.appid)} также задан у другой публикации.`);
       }
     } else if (ctx.node.kind === "ovs") {
+      const op = ctx.value.operation;
+      if (op?.kind === "add") result.push("Будет создан свободный TAP "+op.name+" на мосту "+ctx.node.name+". Новый порт добавится в конец списка GNS3. До включения его в профиль проекта предстартовая проверка может обнаружить дополнительный выход.");
+      if (op?.kind === "remove") result.push("Будет удалён дополнительный TAP "+portInfo(ctx,op.name).label+" ("+op.name+") из OVS и Cloud. Перед записью сервер проверит подключение, QoS и зеркало.");
       for (const [p,old] of Object.entries(ctx.base.config.ports || {})) {
         const cfg = ctx.value.config.ports?.[p];
         if (!cfg) continue;
-        if (old.priority_tags === "always" && cfg.priority_tags !== "always") result.push(`${p}: отключение priority-tags=always вызовет отказ предстартовой проверки.`);
+        const name = portInfo(ctx,p).label + " (" + p + ")";
+        if (old.priority_tags === "always" && cfg.priority_tags !== "always") result.push(`${name}: отключение priority-tags=always вызовет отказ предстартовой проверки.`);
         const removed = ctx.value.operation?.kind === "remove" && ctx.value.operation.name === p;
         if (!removed && cfg.mode === old.mode && cfg.tag === old.tag && same(cfg.trunks,old.trunks)) continue;
         const peerId = ctx.stand?.ports?.[p]?.peer_node_id;
@@ -213,9 +239,9 @@
         const peers = new Set((ctx.detail?.port_inventory || []).find(r=>r.name===p)?.peers?.map(x=>x.name) || []);
         if (peer) peers.add(peer);
         if (peers.size) {
-          result.push(`${p}: возможен разрыв связности. Затронутые соседи: ${[...peers].join(", ")}.`);
+          result.push(`${name}: возможен разрыв связности. Затронутые соседи: ${[...peers].join(", ")}.`);
           const betweenSwitches = adjacentNode ? adjacentNode.kind === "ovs" : ctx.nodes?.some(n=>n.kind === "ovs" && peers.has(n.name));
-          if (betweenSwitches) result.push(`Межмостовой veth ${p}: изменение может разорвать весь межкоммутаторный канал.`);
+          if (betweenSwitches) result.push(`${name}: изменение может разорвать весь межкоммутаторный канал.`);
         }
       }
     }
@@ -265,7 +291,13 @@
       const op = ctx.value.operation;
       if (op && !same(cfg,ctx.base.config)) errors.push("Примените настройки моста и изменение состава портов по отдельности.");
       if (op && !/^tap-[a-z0-9][a-z0-9_-]{0,10}$/.test(op.name)) errors.push("Введите допустимое имя TAP длиной до 15 символов.");
-      if (op?.kind === "rename" && (!op.label?.trim() || op.label.length > 48 || /[\u0000-\u001f\u007f]/.test(op.label))) errors.push("Имя порта должно содержать 1–48 печатных символов.");
+      if (op && !["add","remove"].includes(op.kind)) errors.push("Для состава портов доступны создание и удаление.");
+      if (op?.kind === "add" && (Object.hasOwn(cfg.ports || {},op.name) || ctx.stand?.ports?.[op.name] ||
+          ctx.detail?.port_inventory?.some(p=>p.name===op.name || p.label===op.name))) errors.push("Порт "+op.name+" уже существует.");
+      if (op?.kind === "remove") {
+        const reason=removeReason(ctx,op.name);
+        if(reason) errors.push(reason);
+      }
       for (const [p,v] of Object.entries(cfg.ports || {})) {
         if (same(v,ctx.base.config.ports?.[p])) continue;
         const vid = n => Number.isInteger(n) && n >= 0 && n <= 4094;
@@ -315,9 +347,12 @@
       return ctx.request(url+"/topology",{apply_config:revision,preview_token:checked.token});
     }
     if (plan.operation) {
-      const {kind,...body} = plan.operation;
-      const path = {add:"ovs-port",remove:"ovs-port-remove",rename:"ovs-port-rename"}[kind];
-      return ctx.request(url+"/"+path,body);
+      if (!same(plan.operation,ctx.value.operation)) throw Error("Состав портов в черновике изменился. Откройте предпросмотр заново.");
+      const errors = validate(ctx);
+      if(errors.length) throw Error(errors.join("\n"));
+      if(ctx.lock?.blocked || ctx.lock?.status_known===false) throw Error("Действует блокировка пульта.");
+      const {kind,name} = plan.operation;
+      return ctx.request(url+(kind==="add"?"/ovs-port":"/ovs-port-remove"),{name});
     }
     return ctx.request(url+"/ovs",plan.body);
   }
@@ -586,6 +621,52 @@
     details.append(el("summary","Сырой runtime JSON"),pre);
     details.ontoggle=()=>{if(details.open)pre.textContent=JSON.stringify(ctx.value.config,null,2);};host.append(details);
   }
+  function removeReason(ctx, name) {
+    const inventory = ctx.detail?.port_inventory || [], entry=inventory.find(e=>e.name===name);
+    if (!entry?.removable) return "Удалить можно только дополнительный TAP этого моста.";
+    if (entry.peers?.length || ctx.stand?.ports?.[name]?.peer_node_id) return "Сначала отсоедините линию от порта.";
+    if (entry.in_cloud && inventory.filter(e=>e.in_cloud).length===1) return "В Cloud должен остаться хотя бы один порт.";
+    const mirror=ctx.base.config.mirror;
+    if (mirror && (mirror.output===name || mirror.ingress?.includes(name) || mirror.egress?.includes(name))) return "Сначала исключите порт из зеркала.";
+    if (ctx.matrix?.ports?.some(r=>r.port===name && r.config && !r.unmanaged)) return "У порта настроен выходной QoS.";
+    return "";
+  }
+  function portManagement(host,ctx,update) {
+    const area=block(host,"Состав портов");
+    area.append(el("p","Дополнительный TAP добавляется в конец списка Cloud. Удаление доступно для свободного дополнительного порта без QoS и зеркала.","gp-muted"));
+    const fields=grid(area), feedback=el("p","","gp-muted");
+    feedback.setAttribute("role","status");
+    const stage = (kind,name) => {
+      const issues=validate({...ctx,value:{...ctx.value,operation:{kind,name}}});
+      if (issues.length) {
+        feedback.className="gp-error";
+        feedback.textContent=issues.join(" ");
+        return;
+      }
+      update(d=>{d.operation={kind,name};},false);
+      feedback.className="gp-muted";
+      feedback.textContent=(kind==="add"?"Создание ":"Удаление ")+name+" в черновике. Откройте предпросмотр.";
+    };
+    const addName=edit(fields,"Имя нового TAP","",()=>{},{maxLength:15});
+    const create=button("Создать порт",()=>stage("add",addName.value.trim()));
+    create.dataset.portStage="add"; create.disabled=Boolean(ctx.lock?.blocked || ctx.lock?.status_known===false);
+    fields.append(create);
+    const additional=(ctx.detail?.port_inventory || []).filter(p=>p.removable);
+    for (const entry of additional) {
+      const line=el("div",null,"gs-port-management-row");
+      const reason=removeReason(ctx,entry.name);
+      line.append(portCaption(ctx,entry.name));
+      if(reason) line.append(el("small",reason,"gp-muted"));
+      else {
+        const remove=button("Удалить порт",()=>stage("remove",entry.name));
+        remove.setAttribute("aria-label","Удалить порт "+entry.name);
+        remove.dataset.portStage="remove"; remove.disabled=create.disabled; line.append(remove);
+      }
+      area.append(line);
+    }
+    if(ctx.value.operation) feedback.textContent="В черновике: "+(ctx.value.operation.kind==="add"?"создание ":"удаление ")+ctx.value.operation.name+".";
+    area.append(feedback);
+  }
   function bridge(host,ctx,update) {
     const cfg = ctx.value.config, inventory = ctx.detail?.port_inventory || [];
     const portNames = Object.keys(cfg.ports || {});
@@ -596,17 +677,12 @@
     mirror.append(el("summary",cfg.mirror?"Зеркалирование · Настроено":"Зеркалирование · Не используется · Настроить"));
     host.append(mirror);
     area.append(content);
-    const operation = ctx.value.operation;
-    function chooseOperation(kind,params) {
-      update(d=>{ d.operation={kind,...params}; },false);
-      feedback.textContent = "Операция добавлена в черновик. Откройте предпросмотр внизу пульта.";
-    }
-    const feedback = el("p",operation ? "Операция с портом в черновике." : "","gp-muted"); feedback.setAttribute("role","status");
     function drawPort(name) {
       content.replaceChildren(); const p=ctx.value.config.ports[name], entry=inventory.find(e=>e.name===name);
       const set = (key,v) => update(d=>{d.config.ports[name][key]=v;});
       const peers = ctx.nodes.find(n=>n.id===ctx.stand.ports?.[name]?.peer_node_id)?.name || entry?.peers?.map(x=>x.name).join(", ");
-      content.append(el("p",peers ? "Сосед: "+peers : "Подключённый сосед не определён.","gp-muted"));
+      content.append(portCaption(ctx,name));
+      if(!peers) content.append(el("p","Подключённый сосед не определён.","gp-muted"));
       const f=grid(content), varea=el("div",null,"gs-object-grid"); content.append(varea);
       const drawMode = (mode,tag,trunks) => {
         varea.replaceChildren();
@@ -625,46 +701,34 @@
       content.append(policing);
       const ingress=grid(policing);
       for (const k of ["rate","burst"]) edit(ingress,labels[k],p[k],v=>set(k,v),{type:"number",min:0,max:2147483647,disabled:p[k]==null});
-      const admin=el("details",null,"gs-object-json"); admin.append(el("summary","Создать, переименовать или удалить порт"));
-      const fields=grid(admin);
-      const addName=edit(fields,"Имя нового TAP","",()=>{},{maxLength:15});
-      fields.append(button("Добавить в черновик",()=>chooseOperation("add",{name:addName.value.trim()})));
-      if (entry?.in_cloud) {
-        const rename=edit(fields,"Отображаемое имя в GNS3",entry.label || name,()=>{},{maxLength:48});
-        fields.append(button("Переименовать в черновике",()=>chooseOperation("rename",{name,previous:entry.label??name,label:rename.value.trim()})));
-      }
-      if (entry?.removable) {
-        const remove=button("Удалить из моста",()=>chooseOperation("remove",{name}));
-        remove.disabled=Boolean(entry.peers?.length); if(remove.disabled) remove.title="Сначала отсоедините линию от порта.";
-        fields.append(remove);
-      }
-      admin.append(feedback); content.append(admin);
     }
     if(ctx.port && portNames.includes(ctx.port)) drawPort(ctx.port);
     else {
-      const rows=table(content,["Сосед","Интерфейс","VLAN"]);
+      const rows=table(content,["Рабочий выход","Системный интерфейс","VLAN"]);
       for (const name of portNames) {
-        const row=rows.insertRow(), edge=ctx.stand.ports?.[name], inv=inventory.find(e=>e.name===name);
-        const peer=ctx.nodes.find(n=>n.id===edge?.peer_node_id)?.name || inv?.peers?.map(p=>p.name).join(", ");
-        row.insertCell().textContent=peer || "—";
-        const cell=row.insertCell();
-        if(ctx.matrix.ports.some(r=>r.port===name)) cell.append(button(name,()=>ctx.openPort(name)));
-        else cell.textContent=name;
+        const row=rows.insertRow(), info=portInfo(ctx,name), cell=row.insertCell();
+        if(ctx.matrix.ports.some(r=>r.port===name)) cell.append(button(info.label,()=>ctx.openPort(name)));
+        else cell.textContent=info.label;
+        row.insertCell().append(el("small",info.system,"gp-muted"));
         row.insertCell().textContent=cfg.ports[name].mode;
       }
+      portManagement(host,ctx,update);
     }
     const m=cfg.mirror;
     const output=edit(mirror,"Порт назначения",m?.output || "Выключено",v=>update(d=>{
       if(v==="Выключено") d.config.mirror=null;
       else {const old=d.config.mirror;d.config.mirror={output:v,ingress:(old?.ingress||[]).filter(n=>n!==v),egress:(old?.egress||[]).filter(n=>n!==v)};}
     },true),{choices:["Выключено",...portNames]});
+    for (const option of Array.from(output.options).slice(1)) {
+      const info=portInfo(ctx,option.value); option.textContent=info.label; option.title=info.system;
+    }
     if (m) {
       const body=table(mirror,["Порт","Вход в OVS","Выход из OVS"]);
       for(const name of portNames.filter(n=>n!==output.value)) {
-        const row=body.insertRow();row.insertCell().textContent=name;
+        const row=body.insertRow();row.insertCell().append(portCaption(ctx,name));
         for(const key of ["ingress","egress"]) {
           const input=el("input");input.type="checkbox";input.checked=m[key].includes(name);
-          input.setAttribute("aria-label",`${labels[key]} · ${name}`);
+          input.setAttribute("aria-label",`${labels[key]} · ${portInfo(ctx,name).label}`);
           input.onchange=()=>update(d=>{const values=d.config.mirror[key].filter(n=>n!==name);d.config.mirror[key]=input.checked?[...values,name].sort():values;});
           row.insertCell().append(input);
         }

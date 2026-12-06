@@ -239,7 +239,7 @@ def web_application(args, web, package):
              or Path(row["path"]).parent == Path("tools") and row["path"].endswith(".py")]
     required = {"assets/panel/application.js", "assets/panel/application.css", "tools/lab_catalog.py",
                 "tools/gns3_redundancy_web.py", "tools/lab_panel.py", "tools/stand_console.py", "scripts/" + unit}
-    required.update(f"assets/panel/{part}.{ext}" for part in STAND_COMPONENTS for ext in ("js", "css"))
+    required.update(f"assets/panel/{part}{suffix}" for suffix, parts in STAND_COMPONENTS.items() for part in parts)
     missing = required.difference(row["path"] for row in paths)
     if missing:
         raise ValueError(f"Web release manifest is incomplete: {', '.join(sorted(missing))}")

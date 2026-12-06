@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import tempfile
 
-STAND_COMPONENTS = ("stand-network", "stand-objects", "stand")
+STAND_COMPONENTS = {
+    ".js": ("stand-topology", "stand-network", "stand-objects", "stand-map", "stand"),
+    ".css": ("stand-network", "stand-objects", "stand"),
+}
 
 
 def publish(path, data):
@@ -34,7 +37,7 @@ def install(web, root):
         payload = (assets / "panel" / name).read_bytes()
         if name in {"panel.js", "panel.css"}:
             suffix = Path(name).suffix
-            components = [(assets / "panel" / (part + suffix)).read_bytes() for part in STAND_COMPONENTS]
+            components = [(assets / "panel" / (part + suffix)).read_bytes() for part in STAND_COMPONENTS[suffix]]
             payload = b"\n".join([*components, payload])
         if name == "panel.css":
             payload += b"\n" + (assets / "offline-review.css").read_bytes()

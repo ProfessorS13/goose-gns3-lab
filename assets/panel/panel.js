@@ -1,5 +1,9 @@
 (() => {
   "use strict";
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {bindKernelLink, kernelReading};
+    return;
+  }
   if (window.gooseLabPanelInitialized) return;
   window.gooseLabPanelInitialized = true;
   const endpoint = document.currentScript?.dataset.panelApi || "http://127.0.0.1:3082";
@@ -15,6 +19,8 @@
   const svgNamespace = "http://www.w3.org/2000/svg";
   const rateFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 1, minimumFractionDigits: 1});
   const linkModels = new WeakMap();
+  let kernelStand, kernelCounters, kernelMatrix, kernelInventoryAt = 0, kernelMatrixAt = 0;
+  let kernelDock;
   const cards = new Set();
   const metricRequests = new Map();
   const metricLayouts = new Map();
@@ -88,6 +94,10 @@
         occupied.push(box);
         placement = `translate(${x} ${y})`;
         break;
+      }
+      if (!placement && label.closest(".gp-kernel-link")) {
+        const mid = path.getPointAtLength(length/2);
+        placement = `translate(${mid.x + normalX*offset} ${mid.y + normalY*offset})`;
       }
       label.setAttribute("visibility", placement ? "visible" : "hidden");
       if (placement) label.setAttribute("transform", placement);
@@ -534,30 +544,61 @@
       group.style.display = "";
       const [a, b] = points;
       const d = `M${a.x},${a.y}L${b.x},${b.y}`;
-      const path = group.querySelector("path");
-      if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+      for (const path of group.querySelectorAll("path")) {
+        if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+      }
     }
+  }
+
+  function bindKernelLink(group, currentEnds, open, toolActive) {
+    function choose(event) {
+      if (toolActive() || event.defaultPrevented) return;
+      if (event.type === "click" && event.button !== 0) return;
+      if (event.type === "keydown" && !["Enter", " "].includes(event.key)) return;
+      const ends = currentEnds();
+      if (ends?.length !== 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+      open(ends);
+    }
+    group.addEventListener("click", choose);
+    group.addEventListener("keydown", choose);
+  }
+
+  function kernelReading(sample, port) {
+    if (!sample || sample.paused) return {};
+    const reading = sample.ports?.[port];
+    return {bps:reading?.tx_l1?.["1s"]?.bps, carrier:reading?.carrier, queues:reading?.queues};
   }
 
   function drawKernelLinks(map, models) {
     const groups = new Map([...map.querySelectorAll("g.gp-kernel-link")]
-      .map(group => [group.dataset.kernelLinkId, group]));
-    const nativePath = map.querySelector("g.link[link_id] path.ethernet_link");
+      .map(group => [group.dataset.kernelPort, group]));
+    const layer = map.querySelector("g.links");
     for (const model of models) {
-      let group = groups.get(model.id);
+      const ends = model.ends;
+      if (ends?.length !== 2 || !layer) continue;
+      const port = ends[0].tap;
+      let group = groups.get(port);
       if (!group) {
-        const layer = nativePath?.closest("g.links");
-        if (!layer) continue;
-        // Use the native stroke from this map, outside GNS3's editable g.link selection.
-        group = svgElement("g", {class: "gp-kernel-link", "data-kernel-link-id": model.id});
-        group.append(nativePath.cloneNode(false));
+        group = svgElement("g", {class:"gp-kernel-link", "data-kernel-port":port, tabindex:0, role:"button"});
+        group.append(svgElement("path",{class:"ethernet_link gp-veth-stroke"}),
+          svgElement("path",{class:"gp-link-hit","aria-hidden":"true"}));
+        bindKernelLink(group, () => linkModels.get(group)?.ends, showKernelDock,
+          () => Boolean(document.querySelector(activeLinkTool)));
         layer.append(group);
       }
-      groups.delete(model.id);
-      linkModels.set(group, model);
-      drawRateLabel(group.querySelector("path"), model);
+      groups.delete(port);
+      linkModels.set(group, {ends});
+      group.setAttribute("aria-label", ends.map(e => e.name).join(" ↔ ") + " · Linux veth");
+      group.setAttribute("aria-pressed", String(kernelDock?.port === port));
+      const rates = ends.map(e => kernelReading(kernelCounters,e.tap).bps);
+      const summary = kernelCounters?.paused ? "L1 · пауза" :
+        "L1 ↑" + formatTraffic(rates[0] / 1000) + " ↓" + formatTraffic(rates[1] / 1000) + " кбит/с";
+      drawRateLabel(group.querySelector(".ethernet_link"), null, summary);
     }
     for (const stale of groups.values()) stale.remove();
+    if (kernelDock && !models.some(link=>link.ends?.[0]?.tap===kernelDock.port)) closeInspector();
   }
 
   function drawLinkLabels(map, telemetry) {
@@ -574,12 +615,11 @@
       updateTooltip(link, model);
       drawRateLabel(path, model);
     }
-    drawKernelLinks(map, telemetry.kernel_links || []);
+    drawKernelLinks(map, kernelStand?.kernel_links || []);
     requestLayout();
   }
 
-  function drawRateLabel(path, model) {
-    const summary = model ? linkLabelText(model) : "";
+  function drawRateLabel(path, model, summary = model ? linkLabelText(model) : "") {
     let label = path.parentElement.querySelector(".gp-link-label");
     if (!summary) {
       label?.remove();
@@ -634,6 +674,11 @@
 
   document.addEventListener("contextmenu", event => {
     if (!event.target.matches?.("path.gp-link-hit")) return;
+    if (event.target.closest(".gp-kernel-link")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     const path = event.target.parentElement.querySelector("path.ethernet_link");
     if (!path) return;
     event.preventDefault();
@@ -641,6 +686,110 @@
     const {clientX, clientY} = event;
     setTimeout(() => { if (path.isConnected) linkMenu(path, clientX, clientY); }, 0);
   }, true);
+
+  function showKernelDock(ends) {
+    const port = ends[0].tap;
+    if (kernelDock?.port === port) return;
+    if (inspector?.hasEdits?.() && !window.confirm("Закрыть несохранённый черновик?")) return;
+    closeInspector();
+    const panel = element("aside","gs-dock gs-kernel-dock");
+    panel.setAttribute("aria-label","Межмостовой канал Linux veth");
+    const header = element("header");
+    const title = element("h2","","Межмостовой канал");
+    const close = element("button","gs-kernel-close","×");
+    close.setAttribute("aria-label","Закрыть карточку линии");
+    close.onclick = closeInspector;
+    header.append(title,close);
+    const carrier = element("span");
+    carrier.dataset.field = "carrier";
+    const meta = element("p","gs-kernel-meta");
+    meta.append("Linux veth (межмостовой) · carrier ",carrier);
+    panel.append(header,meta);
+    const sections = ends.map(end => {
+      const section = element("section","gs-kernel-direction");
+      section.dataset.port = end.tap;
+      const heading = element("h3");
+      const system = element("small");
+      const facts = element("dl","gs-object-facts");
+      const fields = {};
+      for (const [key,label] of [["l1","TX L1 · 1 с"],["status","Профиль выхода"],["drops","Сбросы"]]) {
+        fields[key] = element("dd");
+        fields[key].dataset.field = key;
+        facts.append(element("dt","",label),fields[key]);
+      }
+      const drops = Object.fromEntries(["Q0","Q1","Q2","Q3"].map(q => {
+        const n = element("span");
+        n.dataset.field = q;
+        fields.drops.append(n);
+        return [q,n];
+      }));
+      const configure = element("button","gs-kernel-configure","Настроить выход →");
+      configure.onclick = () => requestWorkspacePage(workspaceUrl("stand", {labObject:end.node_id, labPort:end.tap}));
+      section.append(heading,system,facts,configure);
+      panel.append(section);
+      return {port:end.tap,heading,system,fields,drops,configure};
+    });
+    const notice = element("p","gs-kernel-meta");
+    panel.append(notice);
+    kernelDock = {port,panel,carrier,sections,notice};
+    document.body.append(panel);
+    kernelMatrixAt = 0;
+    observedMap?.querySelector(`g.gp-kernel-link[data-kernel-port="${CSS.escape(port)}"]`)?.setAttribute("aria-pressed","true");
+    paintKernelDock();
+  }
+
+  function paintKernelDock() {
+    if (!kernelDock || !kernelStand) return;
+    const {sections,carrier,notice} = kernelDock;
+    const bits = [];
+    for (const section of sections) {
+      const name = window.GooseTopology.port(kernelStand,section.port,kernelMatrix);
+      const data = kernelReading(kernelCounters,section.port);
+      const row = kernelMatrix?.ports?.find(p=>p.port===section.port);
+      const state = row && window.GooseStandNetwork.portState(row);
+      section.heading.textContent = name.label;
+      section.system.textContent = name.system;
+      section.fields.l1.textContent = Number.isFinite(data.bps) ? formatTraffic(data.bps/1000) + " кбит/с" : "—";
+      section.fields.status.textContent = (!kernelCounters?.paused && {ok:"OK",exception:"Исключение",drift:"Drift"}[state]) || "—";
+      section.fields.status.dataset.state = kernelCounters?.paused ? "" : state || "";
+      for (const [q,label] of Object.entries(section.drops)) label.textContent = q + " " + (data.queues?.[q]?.drops ?? "—");
+      bits.push(data.carrier ?? "—");
+    }
+    carrier.textContent = bits.join("/");
+    notice.hidden = !kernelCounters?.paused;
+    notice.textContent = kernelCounters?.reason || "Опрос приостановлен.";
+  }
+
+  async function refreshKernelData(request, isCurrent) {
+    let stand = kernelStand;
+    const now = Date.now();
+    if (!stand || (!stand.kernel_links.length && now - kernelInventoryAt >= 10000)) {
+      stand = await request("/stand");
+      if (!isCurrent()) return;
+      kernelStand = stand;
+      kernelInventoryAt = now;
+    }
+    let counters = null;
+    if (stand.kernel_links.length) {
+      counters = await request("/stand-counters");
+      if (!isCurrent()) return;
+      if (!counters.paused && counters.topology_revision !== stand.topology_revision) {
+        stand = await request("/stand");
+        if (!isCurrent()) return;
+        kernelInventoryAt = now;
+        kernelMatrixAt = 0;
+      }
+    }
+    kernelStand = stand;
+    kernelCounters = counters;
+    if (kernelDock && !counters?.paused && now - kernelMatrixAt >= 5000) {
+      const matrix = await request("/project-qos");
+      if (!isCurrent()) return;
+      kernelMatrix = matrix;
+      kernelMatrixAt = now;
+    }
+    paintKernelDock();
+  }
 
   let liveMapSamples = {};
   async function refreshMap() {
@@ -675,17 +824,45 @@
         observedMap = map;
         deviceStatuses = {};
         liveMapSamples = {};
+        kernelStand = kernelCounters = kernelMatrix = undefined;
+        kernelInventoryAt = kernelMatrixAt = 0;
         metricRequests.clear();
       }
       if (!map || document.hidden) return;
       if (workspace && !["topology", "metrics"].includes(workspace.page)) return;
       if (nodeDock?.paused()) return;
-      let data;
+      let data, lockKnown = false;
       try {
-        data = await call(endpoint + "/panel/" + project[1] + "/map", undefined, AbortSignal.timeout(8000));
+        const isCurrent = () => map.isConnected && ovsProject()?.[1] === project[1] &&
+          (!workspace || ["topology","metrics"].includes(workspace.page));
+        const request = path => call(endpoint + "/panel/" + project[1] + path, undefined, AbortSignal.timeout(8000));
+        const lock = await request("/console-lock");
+        lockKnown = lock.status_known === true;
+        if (!isCurrent()) return;
+        if (lock.status_known !== true || lock.blocked !== false) {
+          kernelCounters = {paused:true,reason:lock.reason};
+          kernelMatrixAt = 0;
+          if (!workspace) mountWorkspace(project[1],map);
+          drawKernelLinks(map,kernelStand?.kernel_links || []);
+          paintKernelDock();
+          return;
+        }
+        if (!workspace || workspace.page === "topology") {
+          try { await refreshKernelData(request,isCurrent); }
+          catch (error) {
+            if (!isCurrent()) return;
+            kernelCounters = {paused:true,reason:"Чтение ядерного канала недоступно. " + error.message};
+            paintKernelDock();
+          }
+          if (!isCurrent()) return;
+        }
+        data = await request("/map");
       } catch (error) {
         if (!map.isConnected || ovsProject()?.[1] !== project[1]) return;
-        drawKernelLinks(map, []);
+        if (!lockKnown) kernelCounters = {paused:true,reason:error.message};
+        drawKernelLinks(map,kernelStand?.kernel_links || []);
+        requestLayout();
+        paintKernelDock();
         if (!panelNotice) {
           panelNotice = element("div", "gp-panel-notice");
           const text = element("span");
@@ -1623,7 +1800,7 @@
     ["stand", "Настройка стенда"],
     ["tests", "Сценарии и испытания"], ["analysis", "Анализ"], ["metrics", "Метрики"]]);
   const routeKeys = ["lab", "labRun", "labTab", "labScenario", "labMode", "labCompare", "labLeft", "labRight",
-    "t1", "t2", "flow", "device", "page", "labObject"];
+    "t1", "t2", "flow", "device", "page", "labObject", "labPort"];
   const runPhases = {starting: "Запуск узлов", preparing: "Подготовка и захват", running: "Проигрывание",
     recording: "Сохранение результатов", stopping: "Остановка узлов", analyzing: "Расчёт доставки", completed: "Завершён",
     failed: "Ошибка прогона", cancelled: "Остановлен оператором"};
@@ -1764,7 +1941,7 @@
     content.scrollTop = 0;
     if (!topology) closeInspector();
     if (page === "stand") {
-      const stand = window.GooseStand.mount(content, {project, objectId:params.get("labObject"),
+      const stand = window.GooseStand.mount(content, {project, objectId:params.get("labObject"),port:params.get("labPort"),
         call:(path,data,signal) => call(endpoint + path,data,signal)});
       workspace.stand = stand;
       workspace.cleanup = stand.dispose;
@@ -3257,19 +3434,8 @@
         const title = element("h3", "gp-property-heading", ovsPortTitle(name, data));
         const identity = element("div", "gp-inline-form");
         const peers = data.peers.map(item => `${item.name} · ${item.interface}`).join(", ");
-        const caption = element("p", "gp-muted", peers ? `OVS → ${peers}` : "Линия к порту не подключена.");
+        const caption = element("p", "gp-muted", peers ? `${model.title} → ${peers}` : "Линия к порту не подключена.");
         selected.append(title, caption);
-        if (data.in_cloud) {
-          const input = field(identity, "Имя порта в GNS3", data.label ?? name, () => {});
-          input.maxLength = 48;
-          input.required = true;
-          const rename = element("button", "gp-secondary", "Переименовать");
-          rename.type = "button";
-          rename.onclick = () => {
-            if (input.reportValidity()) changeOvsPort(name, "rename", {label: input.value, previous: data.label ?? name});
-          };
-          identity.append(rename);
-        }
         if (data.removable) {
           const remove = element("button", "gp-secondary", "Удалить порт");
           remove.type = "button";
@@ -3283,7 +3449,7 @@
         fields.append(element("h4", "", "VLAN"));
         const extra = element("details", "gp-disclosure gp-property-form");
         const extraFields = element("div", "gp-form-fields");
-        extra.append(element("summary", "", "Имя порта и входное ограничение"), extraFields);
+        extra.append(element("summary", "", "Порт и входное ограничение"), extraFields);
         if (identity.hasChildNodes()) extraFields.append(identity);
         const port = config.ports[name];
         if (port) {
@@ -4205,6 +4371,10 @@
   }
 
   function ovsPortTitle(name, port) {
+    if (kernelStand?.ports?.[name]) {
+      const {label,system} = window.GooseTopology.port(kernelStand,name,kernelMatrix);
+      return label + " (" + system + ")";
+    }
     return port?.label && port.label !== name ? `${port.label} (${name})` : name;
   }
 
@@ -4278,6 +4448,11 @@
   }
 
   function closeInspector() {
+    if (kernelDock) {
+      observedMap?.querySelector(`g.gp-kernel-link[data-kernel-port="${CSS.escape(kernelDock.port)}"]`)?.setAttribute("aria-pressed","false");
+      kernelDock.panel.remove();
+      kernelDock = undefined;
+    }
     if (nodeDock) { nodeDock.dispose(); nodeDock.panel.remove(); nodeDock = undefined; }
     if (!inspector) return;
     clearTimeout(inspector.timer);
@@ -4341,7 +4516,7 @@
         enter,closeInspector), panel:dock, id};
       return;
     }
-    if (nodeDock) closeInspector();
+    if (nodeDock || kernelDock) closeInspector();
     if (inspector && (inspector.id !== id || inspector.kind !== kind)) {
       if (inspector.hasEdits?.() && !window.confirm("Перейти к другому элементу и закрыть несохранённый черновик?")) return;
       closeInspector();
@@ -5229,10 +5404,9 @@
       if (!draft.hidden) refreshStreams?.();
     };
     let ovsBusy = false;
-    async function changeOvsPort(name, action, changes = {}) {
+    async function changeOvsPort(name, action) {
       if (ovsBusy) return;
-      const renaming = action === "rename";
-      if (state.dirty && !renaming) {
+      if (state.dirty) {
         message.textContent = "Примените изменения OVS или перечитайте мост перед изменением состава портов.";
         return;
       }
@@ -5243,29 +5417,25 @@
       form.inert = true;
       applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = true;
       message.className = "gp-result";
-      message.textContent = removing ? "Удаление TAP из OVS…" : renaming ? "Сохранение имени порта…" : "Добавление TAP в OVS…";
+      message.textContent = removing ? "Удаление TAP из OVS…" : "Добавление TAP в OVS…";
       try {
-        const route = {add: "/ovs-port", remove: "/ovs-port-remove", rename: "/ovs-port-rename"}[action];
-        const result = await call(state.url + route, {name, ...changes}, AbortSignal.timeout(65000));
+        const route = removing ? "/ovs-port-remove" : "/ovs-port";
+        const result = await call(state.url + route, {name}, AbortSignal.timeout(65000));
         if (!panelOpen()) return;
         topologyGeneration++;
         state.model.port_inventory = result.port_inventory;
-        if (!renaming) {
-          state.ovsRevision = result.ovs_revision;
-          state.model.initial = result.initial;
-          code.value = JSON.stringify(result.initial, null, 2);
-        }
+        state.ovsRevision = result.ovs_revision;
+        state.model.initial = result.initial;
+        code.value = JSON.stringify(result.initial, null, 2);
         if (action === "add") {
           state.ovsPort = result.name;
           state.ovsPortChosen = true;
         }
-        if (!renaming) {
-          qosSnapshot = undefined;
-          if (removing) qosDrafts.delete(name);
-        }
+        qosSnapshot = undefined;
+        if (removing) qosDrafts.delete(name);
         showForm();
         message.className = "gp-result gp-ok";
-        message.textContent = renaming ? `Имя порта сохранено: ${changes.label.trim()}.` : removing ? `Порт ${result.name} удалён.` :
+        message.textContent = removing ? `Порт ${result.name} удалён.` :
           `Порт ${result.name} добавлен. При создании линии выберите его у OVS на схеме.`;
       } catch (error) {
         message.className = "gp-result gp-error";
@@ -5426,8 +5596,11 @@
           state.timer = setTimeout(update, 1500);
           return;
         }
-        heading.textContent = data.title;
+        const alias = data.kind === "link" && kernelStand?.ports?.[data.tap]
+          ? window.GooseTopology.port(kernelStand,data.tap,kernelMatrix) : null;
+        heading.textContent = alias?.label || data.title;
         eyebrow.textContent = {device: "GOOSE-устройство", ovs: "Коммутатор · " + data.bridge, link: "Связь GNS3"}[data.kind];
+        if (alias) eyebrow.textContent += " · " + alias.system;
         if (!state.model) {
           code.value = JSON.stringify(data.kind === "ovs" ? data.initial : data.draft.config, null, 2);
           state.revision = data.draft.revision;

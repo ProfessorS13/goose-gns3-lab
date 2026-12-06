@@ -195,7 +195,7 @@ class ConsoleTests(unittest.TestCase):
         for pair in (False, True):
             with self.subTest(pair=pair):
                 front = {"node_id": "aa", "name": "North", "status": "started", "node_type": "cloud"}
-                far = dict(front, node_id="bb", name="South")
+                far = dict(front, node_id="bb", name="South", x=0, y=-140)
                 dev = dict(front, node_id="dd", name="P21", node_type="docker", properties={"mac_address":"00:00:00:00:01:aa"})
                 source = dict(dev, node_id=stand.bg.node_id(project), name="fixture-from-gns3", status="stopped")
                 nodes = [front, dev, source] + ([far] if pair else [])
@@ -222,11 +222,26 @@ class ConsoleTests(unittest.TestCase):
                     view = stand.inventory(panel, TERMINAL)
                 self.assertEqual(len(view["nodes"]), len(nodes))
                 self.assertEqual(view["ports"]["work-A"]["peer_node_id"], "dd")
+                self.assertEqual(view["ports"]["work-A"]["port_number"], 0)
+                self.assertNotIn("x", view["nodes"][0])
                 self.assertEqual({n["kind"] for n in view["nodes"]}, {"device","ovs","background"})
                 self.assertEqual(len(panel.console_inventory[1]), 4 if pair else 2)
                 if pair:
+                    layout = next(n for n in view["nodes"] if n["node_id"] == "bb")
+                    self.assertEqual((layout["x"], layout["y"]), (0, -140))
                     self.assertEqual(view["ports"]["near-A"]["peer_node_id"], "bb")
                     self.assertEqual(view["ports"]["far-B"]["peer_node_id"], "aa")
+
+    def test_carrier_is_read_from_interface_and_missing_signal_stays_unknown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "peer").mkdir()
+            signal = root / "peer" / "carrier"
+            for raw, expected in (("1\n", 1), ("0\n", 0), ("unknown", None)):
+                signal.write_text(raw)
+                ports = stand.interface_counters(["peer", "missing"], [], root)
+                self.assertEqual(ports["peer"]["carrier"], expected)
+                self.assertIsNone(ports["missing"]["carrier"])
 
     def test_multiple_independently_discovered_veth_pairs_exclude_unrelated_namespaces(self):
         labels = ["fiber-x","fiber-y","trunk-c","trunk-d","foreign1","foreign2","one-sided"]

@@ -242,6 +242,84 @@ def validate_draft(kind, draft, current):
     return []
 
 
+def json_member_positions(text, start):
+    """Positions of the key, value, value end and following delimiter in a validated JSON object."""
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \t\r\n]*")
+    current = whitespace.match(text, start + 1).end()
+    positions = {}
+    while text[current] != "}":
+        key, key_end = decoder.raw_decode(text, current)
+        if key in positions:
+            raise ValueError(f"Повтор ключа в реестре портов: {key}")
+        colon = whitespace.match(text, key_end).end()
+        value_start = whitespace.match(text, colon + 1).end()
+        _, end = decoder.raw_decode(text, value_start)
+        delimiter = whitespace.match(text, end).end()
+        positions[key] = (current, value_start, end, delimiter)
+        if text[delimiter] == "}":
+            break
+        current = whitespace.match(text, delimiter + 1).end()
+    return positions
+
+
+def write_port_entry(path, bridge, name, entry, *, reserve=False):
+    """Edit a single port under ovs_edit. Preserve the bytes of other registry members."""
+    try:
+        # read_text with universal newlines would change historical CRLF bytes.
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        if not reserve:
+            raise
+        write_json(path, {"bridge":bridge, "ports":{name:entry}, "_remove_if_empty":True})
+        return
+    data = json.loads(text)
+    if data.get("bridge") != bridge or not isinstance(data.get("ports"), dict):
+        raise ValueError("Реестр портов не соответствует выбранному мосту.")
+    ports = data["ports"]
+    if reserve and name in ports:
+        raise ValueError(f"{name}: имя уже зарезервировано в реестре этого моста.")
+    if not reserve and name not in ports:
+        raise ValueError(f"{name}: запись порта исчезла из реестра.")
+    if not reserve and ports[name] == entry:
+        return
+    if (entry is None and len(ports) == 1 and data.get("_remove_if_empty") is True
+            and set(data) == {"bridge", "ports", "_remove_if_empty"}):
+        path.unlink()
+        return
+    outer = json_member_positions(text, len(text)-len(text.lstrip()))
+    open_brace = outer["ports"][1]
+    fields = json_member_positions(text, open_brace)
+    if reserve:
+        # Insert before the original whitespace. Removing this member and its comma
+        # is the exact inverse even when the previous ports object was empty.
+        key = json.dumps(name, ensure_ascii=False)
+        encoded = json.dumps(entry, ensure_ascii=False, allow_nan=False)
+        start = end = open_brace + 1
+        replacement = key + ": " + encoded + ("," if fields else "")
+    else:
+        start, value_start, end, delimiter = fields[name]
+        if entry is not None:
+            start = value_start
+            replacement = json.dumps(entry, ensure_ascii=False, allow_nan=False)
+        else:
+            replacement = ""
+            if text[delimiter] == ",":
+                end = delimiter + 1
+            elif len(fields) > 1:
+                start = list(fields.values())[-2][3]
+    updated = (text[:start] + replacement + text[end:]).encode("utf-8")
+    with tempfile.NamedTemporaryFile("wb", dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(updated)
+            out.close()
+            tmp.chmod(path.stat().st_mode)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 class Panel:
     def __init__(self, args):
         self.args = args
@@ -560,7 +638,7 @@ class Panel:
                 ):
                     raise ValueError(f"{name}: имя порта уже используется.")
                 saved[name] = {"node_id": owner}
-                write_json(registry, {"bridge": bridge, "ports": saved})
+                write_port_entry(registry, bridge, name, saved[name], reserve=True)
             if saved[name].get("deleting"):
                 raise ValueError(f"{name}: сначала завершите удаление порта.")
             identifier = saved[name]["node_id"]
@@ -613,10 +691,15 @@ class Panel:
                 self.controller(f"nodes/{item}", "PUT", {"properties": {"ports_mapping": remaining}})
             # Preserve the reservation if host cleanup fails so the operation can be retried.
             saved[name]["deleting"] = True
-            write_json(registry, {"bridge": bridge, "ports": saved})
+            write_port_entry(registry, bridge, name, saved[name])
             remove_tap(bridge, name)
-            del saved[name]
-            write_json(registry, {"bridge": bridge, "ports": saved})
+            # The mapping was detached while the TAP still existed. A partial
+            # compute update refreshes Cloud.interfaces without resending NIO mappings.
+            cloud = self.controller(f"nodes/{item}", "PUT", {"properties": {"name": main["name"]}})
+            interfaces = cloud.get("properties", {}).get("interfaces")
+            if not isinstance(interfaces, list) or any(row["name"] == name for row in interfaces):
+                raise ValueError(f"{name}: GNS3 не подтвердил удаление TAP из списка интерфейсов.")
+            write_port_entry(registry, bridge, name, None)
             return self.ovs_port_result(name, item)
 
     def ovs_port_result(self, name, item):

@@ -78,13 +78,18 @@
     },
     {
       "path": "assets/panel/panel.css",
-      "bytes": 27934,
-      "sha256": "5d6c2ff2a7e579c9024c9f4e87455f13276ac602b815a8eaecee8849c17e2b2f"
+      "bytes": 29412,
+      "sha256": "35ca51a1277ce865ef19cc3b484a1d6256f23508612cafa477e8165ed33fff04"
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 290425,
-      "sha256": "48ceb6f8c05ba5ce10df2c6cfc5e176683a9be653d8457d4135bfa6017720344"
+      "bytes": 298464,
+      "sha256": "b34ebb83d35578db5f9adac15bb67e85e65a5dbe5f4bb877f3944d882db7c3cb"
+    },
+    {
+      "path": "assets/panel/stand-map.js",
+      "bytes": 12133,
+      "sha256": "c1a65643758285d6136c3bd6a4bb0794c5c78c60668edcd01e46fdf9d3d321fd"
     },
     {
       "path": "assets/panel/stand-network.css",
@@ -93,28 +98,33 @@
     },
     {
       "path": "assets/panel/stand-network.js",
-      "bytes": 31577,
-      "sha256": "de9905f7d32f8d94bebaa512f117bb955bdbd03f9157056ce0b4557c1f0df10f"
+      "bytes": 31995,
+      "sha256": "09f0f1e9e2f67a95ccbdbc2aeea593c845f7d94e9cecb336209f82ed84d3e7a6"
     },
     {
       "path": "assets/panel/stand-objects.css",
-      "bytes": 2941,
-      "sha256": "4783da0b3396938a874d23cbac73d70ae5e6ec0091527bea021f1a2f442331f7"
+      "bytes": 3170,
+      "sha256": "c7efbc965d197fc55afd9b58d8a4fdd32ae49e0b069ec768358bd65d259ae44d"
     },
     {
       "path": "assets/panel/stand-objects.js",
-      "bytes": 51615,
-      "sha256": "241f2fa7cac9925497e77846e6aef8b683b1d52026dc5eae41bf8f7a018f4f8e"
+      "bytes": 55945,
+      "sha256": "9b1c65ed8bc86c5f5422db055262e44b6280afee3a16ac53ac422719fc31a304"
+    },
+    {
+      "path": "assets/panel/stand-topology.js",
+      "bytes": 4226,
+      "sha256": "4fdeb8f3ee3a275d3061053c275f638576dd3c09b1ca0cfe32dfa865c69089a2"
     },
     {
       "path": "assets/panel/stand.css",
-      "bytes": 5674,
-      "sha256": "e1c5c6d2ae16de45ca8b3db315928a3c133a11ba8c20ad31faaea0cb38621020"
+      "bytes": 8661,
+      "sha256": "9d11b44a175f816289a8e7ed64f0acacea198795fce97caf7d2b6b9aa3e0da76"
     },
     {
       "path": "assets/panel/stand.js",
-      "bytes": 26358,
-      "sha256": "3170410683cccdf6dd718d28483970ce421fd0727e7b724fba58af8dd482c267"
+      "bytes": 29188,
+      "sha256": "a212ff61b27386705eec3785a7fc576cd834b69749ce33309b62c120505b0485"
     },
     {
       "path": "assets/prp-panel/app.css",
@@ -478,8 +488,8 @@
     },
     {
       "path": "scripts/deploy_lab.py",
-      "bytes": 28817,
-      "sha256": "bd349c3854492e6437a8c5cb26f56a2e796a8d1cfb34ecd557ea2a8dad864932"
+      "bytes": 28829,
+      "sha256": "6bf902badcf577cffdd2f2a916134635338ae7e9ac75065a2c0e3943226c3f6a"
     },
     {
       "path": "scripts/enable-gns3-tap-append.py",
@@ -528,8 +538,8 @@
     },
     {
       "path": "scripts/install_gns3_web_assets.py",
-      "bytes": 2496,
-      "sha256": "ff6d84d79f3ddaeaf233ddb37320e946959cbf3d7b85f5e02bf5c5c1846bf139"
+      "bytes": 2608,
+      "sha256": "8d8d75930e908b9773b0b53ff5aed2f381a99779cebae753762581c5acaabe77"
     },
     {
       "path": "scripts/install_gns3_web_ingress.py",
@@ -657,9 +667,19 @@
       "sha256": "3f358566d0265b030ca24521191e0c476bd3c940ded5787eef2dd1e072fd3e2d"
     },
     {
+      "path": "tests/kernel_line.test.js",
+      "bytes": 1722,
+      "sha256": "4e2c9753f5799405409467127849a3af3b4206cf30091dc848664cb66f95d73b"
+    },
+    {
       "path": "tests/log_driver.c",
       "bytes": 962,
       "sha256": "6abf8cab5b1ef7769f5dd2dd5d9789bc4c8e8ff996823abf5ba1af1a3dfb834d"
+    },
+    {
+      "path": "tests/stand_map.test.js",
+      "bytes": 3496,
+      "sha256": "05949ada1691c4c599cd4e257e081ebb1dd0a7c12466bd2ec601b069bd6691c5"
     },
     {
       "path": "tests/stand_network.test.js",
@@ -668,8 +688,13 @@
     },
     {
       "path": "tests/stand_objects.test.js",
-      "bytes": 13630,
-      "sha256": "e8bbca755a50ef97c7cf8f7374868fead472f8c0702db3fa20b7b7eee0758aee"
+      "bytes": 15243,
+      "sha256": "430e333d2c790247c22d87348ea131760440772597e181b798b55f97663bf15c"
+    },
+    {
+      "path": "tests/test_cloud_port_readback.py",
+      "bytes": 2795,
+      "sha256": "fab145ab44847713748690aae285d02b068d0c2ac208aefbe279d6956bbded14"
     },
     {
       "path": "tests/test_collector.py",
@@ -742,6 +767,11 @@
       "sha256": "423039ef1cbab366f723c282bcdf0a76c9f9a862f151b3b49df85f0cd056d071"
     },
     {
+      "path": "tests/test_port_registry.py",
+      "bytes": 4671,
+      "sha256": "5ba7ba38bd8a814c2e4122464af7fc12df63801e637bc48c7e2eb92c52a13498"
+    },
+    {
       "path": "tests/test_project.py",
       "bytes": 6095,
       "sha256": "9321cf3f4874a6deb1fd51dec49e431021de75f4d046e5944b6d18d94e200e72"
@@ -763,8 +793,8 @@
     },
     {
       "path": "tests/test_stand_console.py",
-      "bytes": 21162,
-      "sha256": "14b38cc98dc9df04ecec8a58296a8c1f4c0c9b9cd207c4a64e321de0d094c301"
+      "bytes": 22046,
+      "sha256": "a7a47d9a7454fab3c9b5c8f0af8b3126b07db2027a002928ab1bd9394990b7e2"
     },
     {
       "path": "tests/test_supervision_load.py",
@@ -780,6 +810,11 @@
       "path": "tests/test_timers.c",
       "bytes": 3397,
       "sha256": "9f60d69cd92b10d360a285ccbaf744f39c5ec2ee413901eab32985b56380a777"
+    },
+    {
+      "path": "tests/topology_names.test.js",
+      "bytes": 3427,
+      "sha256": "990852eb4a8846dfaf0311c93763f91d2e326be270c4824680c81fccf0cea403"
     },
     {
       "path": "tools/analyze_goose_capture.py",
@@ -1143,8 +1178,8 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 143479,
-      "sha256": "461950a0cf4831ea4149fb508823c7c97b9ec82509a2ef6dc923f8883fd89d67"
+      "bytes": 147597,
+      "sha256": "b441dcaf12633f4a88a3933b8a9681a10c8e44e47708e6a784013c13b9f5bd64"
     },
     {
       "path": "tools/lab_qos.py",
@@ -1333,8 +1368,8 @@
     },
     {
       "path": "tools/stand_console.py",
-      "bytes": 16413,
-      "sha256": "4399755c1a395d5b2401dd279dab0328d8954d96e130035ed6f27bee15de8801"
+      "bytes": 16887,
+      "sha256": "35fb4b98eadcd525c35c70eea7994a4b3d16071957d152f6b60767296fa1b662"
     },
     {
       "path": "tools/timed_scenario.py",
