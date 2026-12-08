@@ -134,7 +134,7 @@ def fdb_state(roles, target, *, only=None):
 
 @contextmanager
 def fixture_route(win, ready, folder, roles):
-    """Lease only previously absent VLAN 0 forwarding entries for the stock receiver."""
+    """Pin the VLAN 0 receiver route for the window and release entries we installed."""
     project = ready["project_id"]
     topology, _, target, target_tap = TARGETS[project]
     if (
@@ -151,31 +151,37 @@ def fixture_route(win, ready, folder, roles):
     try:
         if win["generator_invoked"]:
             for bridge, entry in original.items():
-                if entry["observed"] and not entry["expected_egress_verified"]:
-                    raise ValueError(f"{bridge}: existing receiver FDB entry conflicts with the fixture")
+                if len(entry["observed"]) > 1:
+                    raise ValueError(f"{bridge}: ambiguous receiver FDB entries")
             for bridge, entry in original.items():
-                if entry["observed"]:
-                    continue
                 current = fdb_state(roles, target, only=bridge)[bridge]
                 hop = entry["expected_egress_role"]
                 port_name = roles[hop][1]
                 port = entry["ofports"][hop]
-                if current["observed"] or current["ofports"] != entry["ofports"]:
+                expected = [dict(port=str(port), age="static")]
+                if current["ofports"] != entry["ofports"] or len(current["observed"]) > 1:
                     raise ValueError(f"{bridge}: receiver route changed during preparation")
-                # OVS takes a port name for fdb/add and prints its ofport in fdb/show.
+                if current["observed"] == expected:
+                    continue
+                # OVS 3.7.1 promotes or moves the entry directly, without a gap for flooding.
                 protected("/usr/bin/ovs-appctl", "fdb/add", bridge, port_name, "0", target)
                 successful_writes[bridge] = port
                 active = fdb_state(roles, target, only=bridge)[bridge]
-                if (
-                    active["observed"] != [dict(port=str(port), age="static")]
-                    or not active["expected_egress_verified"]
-                ):
+                if active["observed"] != expected or not active["expected_egress_verified"]:
+                    # The readback identified no static entry that we can safely remove.
+                    del successful_writes[bridge]
                     raise ValueError(
                         f"{bridge}: static receiver route not confirmed for {target}, VLAN 0, "
                         f"port {port_name} (ofport {port}); observed {active['observed']}"
                     )
                 report["added"][bridge] = port
         yield
+        if win["generator_invoked"]:
+            for bridge, entry in fdb_state(roles, target).items():
+                port = original[bridge]["ofports"][entry["expected_egress_role"]]
+                expected = [dict(port=str(port), age="static")]
+                if entry["observed"] != expected or not entry["expected_egress_verified"]:
+                    raise ValueError(f"{bridge}: static receiver route did not persist for the full window")
     finally:
         # A successful write can be followed by a failed read. Check ownership
         # again before undoing it, even when the first readback was unavailable.
@@ -198,8 +204,8 @@ def fixture_route(win, ready, folder, roles):
             restored = fdb_state(roles, target)
             report["bridges"] = restored
             for bridge in successful_writes:
-                if restored[bridge]["observed"]:
-                    report["errors"].append(f"{bridge}: receiver entry is present after release")
+                if any(row["age"] == "static" for row in restored[bridge]["observed"]):
+                    report["errors"].append(f"{bridge}: static receiver entry is present after release")
         finally:
             write_json(folder / "fdb-restored.json", report)
         if report["errors"]:

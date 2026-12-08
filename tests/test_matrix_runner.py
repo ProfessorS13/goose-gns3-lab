@@ -418,7 +418,6 @@ class FixtureRoute(unittest.TestCase):
         if cmd == "fdb/add":
             if self.block == bridge:
                 raise ValueError("add failed")
-            self.assertIsNone(self.rows[bridge])
             self.assertIn((bridge, args[1]), self.roles.values())
             self.rows[bridge] = (str(self.ports[args[1]]), "static")
         else:
@@ -429,20 +428,53 @@ class FixtureRoute(unittest.TestCase):
     def scope(self):
         return window.fixture_route(self.win, self.ready, self.folder, self.roles)
 
-    def test_idle_only_adds_missing_and_never_touches_existing_dynamic(self):
+    def test_passive_window_preserves_dynamic_and_absent_entries(self):
         pre_bridge, pre_tap = self.roles["uso1"]
         preexisting = (str(self.ports[pre_tap]), "8")
         self.rows[pre_bridge] = preexisting
+        self.win["generator_invoked"] = False
+        initial = self.rows.copy()
         with patch.object(window, "protected", side_effect=self.ovs):
             with self.scope():
-                self.assertTrue(all(self.rows.values()))
-                self.assertEqual(self.rows[pre_bridge], preexisting)
-            self.assertEqual(self.rows[pre_bridge], preexisting)
-        self.assertEqual([c[0] for c in self.calls], ["fdb/add", "fdb/del"])
-        self.assertFalse(any(c[1] == pre_bridge for c in self.calls))
+                self.assertEqual(self.rows, initial)
+        self.assertEqual(self.rows, initial)
+        self.assertEqual(self.calls, [])
         restored = json.loads((self.folder / "fdb-restored.json").read_bytes())
         self.assertEqual(restored["errors"], [])
-        self.assertEqual(restored["removed"], [self.calls[0][1]])
+        self.assertEqual(restored["removed"], [])
+
+    def check_existing_route(self, source_role, age, *, replace):
+        self.configure_route("star")
+        bridge, egress = self.roles["uso1"]
+        port = self.ports[egress]
+        self.rows[bridge] = (str(self.ports[self.roles[source_role][1]]), age)
+        expected = (str(port), "static")
+        add = ("/usr/bin/ovs-appctl", "fdb/add", bridge, egress, "0", self.target)
+        with patch.object(window, "protected", side_effect=self.ovs) as ovs:
+            with self.scope():
+                self.assertEqual(self.rows[bridge], expected)
+                commands = [call.args for call in ovs.call_args_list]
+                self.assertEqual(commands.count(add), int(replace))
+                if replace:
+                    self.assertEqual(commands[commands.index(add) + 1], ("/usr/bin/ovs-appctl", "fdb/show", bridge))
+        restored = json.loads((self.folder / "fdb-restored.json").read_bytes())
+        self.assertEqual(restored["errors"], [])
+        self.assertEqual(restored["added"], {bridge: port} if replace else {})
+        self.assertEqual(restored["removed"], [bridge] if replace else [])
+        self.assertEqual(self.rows[bridge], None if replace else expected)
+        if not replace:
+            self.assertEqual(self.calls, [])
+
+    def test_dynamic_receiver_is_pinned_until_release(self):
+        for role in ("uso1", "uso2"):
+            with self.subTest(role=role):
+                self.check_existing_route(role, "289", replace=True)
+
+    def test_correct_static_receiver_is_borrowed_and_preserved(self):
+        self.check_existing_route("uso1", "static", replace=False)
+
+    def test_wrong_static_receiver_is_moved_verified_and_released(self):
+        self.check_existing_route("uso2", "static", replace=True)
 
     def test_normal_two_bridge_route_and_passive_baseline(self):
         for invoked in (False, True):
@@ -525,11 +557,16 @@ class FixtureRoute(unittest.TestCase):
         self.assertFalse(any(self.rows.values()))
         self.assertEqual([c[0] for c in self.calls], ["fdb/add", "fdb/add", "fdb/del"])
 
-    def test_conflicting_preexisting_entry_and_unexpected_target_block_all_writes(self):
-        self.rows[self.bridges[-1]] = ("LOCAL", "19")
+    def test_ambiguous_receiver_and_unexpected_target_block_all_writes(self):
+        def duplicate_target(exe, cmd, *args):
+            output = self.ovs(exe, cmd, *args)
+            if cmd == "fdb/show" and args[0] == self.bridges[-1]:
+                output += f" 3 0 {self.target} 19\n 4 0 {self.target} static\n"
+            return output
+
         with (
-            patch.object(window, "protected", side_effect=self.ovs),
-            self.assertRaisesRegex(ValueError, "conflicts"),
+            patch.object(window, "protected", side_effect=duplicate_target),
+            self.assertRaisesRegex(ValueError, "ambiguous"),
             self.scope(),
         ):
             self.fail("source must not start")

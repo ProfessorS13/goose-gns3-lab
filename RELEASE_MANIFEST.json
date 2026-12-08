@@ -803,8 +803,8 @@
     },
     {
       "path": "tests/test_matrix_runner.py",
-      "bytes": 25247,
-      "sha256": "afa18fc6cf05d37c49efd2d3a69751b932fc65624c4cc6e5354e1ac040da6069"
+      "bytes": 27022,
+      "sha256": "9fe0cb4664d02fe165f4d638cad4951898d459efceb0836aa4fff9aa6118b25d"
     },
     {
       "path": "tests/test_measurement_qos.py",
@@ -1318,8 +1318,8 @@
     },
     {
       "path": "tools/matrix_window.py",
-      "bytes": 29113,
-      "sha256": "b3aff57c084995f46b0caf3a2af12307eb9481a01e2d733d1cb77c1cf20e4ac8"
+      "bytes": 29697,
+      "sha256": "e633a23eb2a36031a694fa1fd6af531ed7b96fa979aa303fb6201c646078e5fe"
     },
     {
       "path": "tools/measurement_qos.py",
