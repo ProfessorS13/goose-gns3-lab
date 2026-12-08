@@ -488,8 +488,8 @@
     },
     {
       "path": "schemas/run.schema.json",
-      "bytes": 35779,
-      "sha256": "8f44bd03a745de10bf9f50020cc1f0a505cde2b2f4347327d9b9e85c8ccb30bf"
+      "bytes": 37695,
+      "sha256": "d9821a4a63e10297cedd81a62a34da27248205340de53bf4cdc2b5bea3dca252"
     },
     {
       "path": "schemas/switch-passport.schema.json",
@@ -803,8 +803,8 @@
     },
     {
       "path": "tests/test_matrix_runner.py",
-      "bytes": 27022,
-      "sha256": "9fe0cb4664d02fe165f4d638cad4951898d459efceb0836aa4fff9aa6118b25d"
+      "bytes": 35470,
+      "sha256": "a82b348b92bc815ac81e484378b06923bbb7b534b8d9a3bfbdd7d047e3aac5ff"
     },
     {
       "path": "tests/test_measurement_qos.py",
@@ -1303,13 +1303,13 @@
     },
     {
       "path": "tools/matrix_runner.py",
-      "bytes": 11968,
-      "sha256": "f49992fd4c13542317f6ef150ce01f1c5f36d9f81d94ad32387e9cd3737debfb"
+      "bytes": 12221,
+      "sha256": "46f38ebbc53cb377fe8b58abeffdc81a4c915718b156aea0994991d3e2c74231"
     },
     {
       "path": "tools/matrix_runtime.py",
-      "bytes": 12250,
-      "sha256": "0442e8f46843cad5e2e5e247a04d756bdb7b9bdd89f44b248614421b58c854fc"
+      "bytes": 14475,
+      "sha256": "87e536498cbcb0c76990fdc7758992e858fc34f7e9c15eaa8b7512012cff0b69"
     },
     {
       "path": "tools/matrix_topology.py",
@@ -1318,8 +1318,8 @@
     },
     {
       "path": "tools/matrix_window.py",
-      "bytes": 29697,
-      "sha256": "e633a23eb2a36031a694fa1fd6af531ed7b96fa979aa303fb6201c646078e5fe"
+      "bytes": 30434,
+      "sha256": "1a26ec8311b180a3dfd80bb4ea8ea5789f83530b6b5f0c955bd7addb7dbe6ced"
     },
     {
       "path": "tools/measurement_qos.py",
@@ -1438,8 +1438,8 @@
     },
     {
       "path": "tools/run_artifact.py",
-      "bytes": 10899,
-      "sha256": "a8faebddfa444952fbdd09e6c1dda9f2d0bfa01a5cb1190e52a65fbb6effe53e"
+      "bytes": 16020,
+      "sha256": "6b1f99e2e9dcb00728783a5ff2069d2385835f78622140979d64896d042e1d0f"
     },
     {
       "path": "tools/run_scenario.py",

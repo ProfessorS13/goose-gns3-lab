@@ -39,6 +39,55 @@ def probe(cid, *args):
     return json.loads(output)
 
 
+def read_eth0_mac(cid):
+    """Read the unicast address of eth0 inside this running container's network namespace."""
+    links = json.loads(run("docker", "exec", cid, "ip", "-j", "link", "show", "dev", "eth0"))
+    if not isinstance(links, list) or len(links) != 1 or not isinstance(links[0], dict):
+        raise ValueError("Expected one eth0 entry from ip -j link")
+    link = links[0]
+    mac = link.get("address")
+    if (
+        link.get("ifname") != "eth0"
+        or not isinstance(mac, str)
+        or not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac, re.IGNORECASE | re.ASCII)
+    ):
+        raise ValueError(f"Invalid eth0 link address: {mac!r}")
+    octets = bytes.fromhex(mac.replace(":", ""))
+    if not any(octets) or octets[0] & 1:
+        raise ValueError(f"Expected a unicast source address on eth0, got {mac}")
+    return mac.lower()
+
+
+def audit_macs(registry):
+    """Retain the selected address source and the reason for any failed comparison."""
+    audit = {}
+    problems = {}
+    for name, node in registry.items():
+        properties = node["properties"]
+        registered = properties.get("mac_address")
+        if isinstance(registered, str):
+            registered = registered.lower()
+        try:
+            live_mac = read_eth0_mac(properties["container_id"])
+            detail = "MAC mismatch"
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            live_mac = None
+            detail = f"eth0 read failed: {exc}"
+        audit[name] = dict(
+            registry_mac=registered, live_mac=live_mac,
+            mac_filter_source="container_netns" if live_mac is not None else "gns3_registry_fallback",
+        )
+        if live_mac is None or live_mac != registered:
+            problems[name] = f"{name}: registry_mac={registered}, live_mac={live_mac}; {detail}"
+    return audit, problems
+
+
+class PreflightFailure(ValueError):
+    def __init__(self, report):
+        self.report = report
+        super().__init__("AC-5: " + str([r for r in report["checks"] if not r["ok"]]))
+
+
 def bg_state(project, node):
     cid = bg.running_container(project, node)
     (q,) = [
@@ -165,11 +214,15 @@ def preflight(topology, *, guarded=False):
             "containers", containers == {f"GNS3.{n}.{project}": c for n, c in cids.items()}, len(containers)
         ):
             return result
+        audit, problems = audit_macs(registry)
         result.update(
             nodes={n: r["node_id"] for n, r in registry.items()},
             containers=cids,
-            macs={n: r["properties"]["mac_address"] for n, r in registry.items()},
+            mac_audit=audit,
+            macs={name: row["live_mac"] or row["registry_mac"] for name, row in audit.items()},
         )
+        if not check("eth0-macs", not problems, problems or "all five live addresses match the registry"):
+            return result
         matrix = read_matrix(project)
         configured = {(br, t) for br, ts in nps_project_ports(project).items() for t in ts}
         observed = {(r["bridge"], r["port"]) for r in matrix["ports"]}
@@ -308,7 +361,7 @@ class Runtime:
             time.sleep(0.5)
             report = preflight(name, guarded=True)
         if not report["passed"]:
-            raise ValueError("AC-5: " + str([r for r in report["checks"] if not r["ok"]]))
+            raise PreflightFailure(report)
         return report
 
     console_lock = staticmethod(panel_lock)

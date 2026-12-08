@@ -28,6 +28,32 @@
         "frame_bytes": {"const": 1500},
         "repeat": {"type": "integer","minimum": 1},
         "plan_hash": {"type": "string","pattern": "^[a-f0-9]{64}$"},
+        "mac_audit": {
+          "type": "object",
+          "required": ["kc-01","uso-01","uso-02","uso-03","bg-01"],
+          "propertyNames": {"enum": ["kc-01","uso-01","uso-02","uso-03","bg-01"]},
+          "additionalProperties": {"$ref": "#/$defs/mac_audit_row"}
+        },
+        "canary_frames": {"type": "integer","minimum": 0},
+        "canary_source_macs": {"type": "array","uniqueItems": true,"items": {"$ref": "#/$defs/mac_address"}},
+        "canary_capture": {
+          "type": "object",
+          "properties": {
+            "pcap": {"$ref": "#/$defs/evidence"},
+            "stderr": {"$ref": "#/$defs/evidence"},
+            "bounds": {
+              "type": "object",
+              "properties": {
+                "start_mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+                "end_mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+                "capture_drops": {"type": "integer","minimum": 0}
+              },
+              "required": ["start_mono_ns","end_mono_ns","capture_drops"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["pcap","stderr","bounds"],"additionalProperties": false
+        },
         "inventory": {"$ref": "#/$defs/evidence"},
         "isolation_before": {"$ref": "#/$defs/evidence"},
         "isolation_after": {"$ref": "#/$defs/evidence"},
@@ -56,6 +82,10 @@
         "isolation_after",
         "device_elf_sha256"
       ],
+      "dependentRequired": {
+        "mac_audit": ["canary_frames","canary_source_macs","canary_capture"],
+        "canary_frames": ["mac_audit"],"canary_source_macs": ["mac_audit"],"canary_capture": ["mac_audit"]
+      },
       "additionalProperties": false
     },
     "background": {
@@ -513,6 +543,16 @@
     }
   ],
   "$defs": {
+    "mac_address": {"type": "string","pattern": "^([a-f0-9]{2}:){5}[a-f0-9]{2}$"},
+    "mac_audit_row": {
+      "type": "object",
+      "properties": {
+        "registry_mac": {"$ref": "#/$defs/mac_address"},
+        "live_mac": {"anyOf": [{"$ref": "#/$defs/mac_address"},{"type": "null"}]},
+        "mac_filter_source": {"enum": ["container_netns","gns3_registry_fallback"]}
+      },
+      "required": ["registry_mac","live_mac","mac_filter_source"],"additionalProperties": false
+    },
     "evidence": {
       "type": "object",
       "properties": {"path": {"type": "string","minLength": 1},"sha256": {"type": "string","pattern": "^[a-f0-9]{64}$"}},

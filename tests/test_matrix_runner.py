@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,44 @@ import matrix_runner as runner
 import matrix_runtime as runtime
 import matrix_window as window
 from matrix_topology import DESCRIPTORS, ports_for
-from test_run_artifact import BINARY, DEVICE, END, KC, NS, START, fixture, trace
+from run_artifact import evidence, render_run
+from test_run_artifact import BINARY, DEVICE, END, KC, NS, START, fixture, goose, trace
+
+
+def audit_with_changed_eth0(node, live_mac, topology="star"):
+    """Run real preflight against five synthetic netns/GNS3 identities, without a running VM."""
+    project, _, bridges = DESCRIPTORS[topology]
+    registry = {}
+    addresses = {}
+    for index, name in enumerate((*runtime.DEVICE_NAMES, "bg-01"), 1):
+        cid = f"{index:064x}"
+        address = f"02:42:00:00:00:{index:02x}"
+        registry[name] = dict(
+            name=name, node_type="docker", status="started", node_id=f"00000000-0000-4000-8000-{index:012x}",
+            properties={"container_id": cid, "mac_address": address},
+        )
+        addresses[cid] = live_mac if name == node else address
+    nodes = list(registry.values()) + [dict(node_type="cloud", name=name) for name in bridges]
+    containers = [{"name": f"GNS3.{name}.{project}", "id": n["properties"]["container_id"]}
+                  for name, n in registry.items()]
+
+    def ip(*args, **kwargs):
+        binary, operation, cid, *command = args
+        if (binary, operation, command) != ("docker", "exec", ["ip", "-j", "link", "show", "dev", "eth0"]):
+            raise AssertionError(f"Unexpected preflight command {args}")
+        if addresses[cid] is None:
+            raise subprocess.CalledProcessError(1, args, stderr="eth0 not found")
+        return json.dumps([{"ifname": "eth0", "link_type": "ether", "address": addresses[cid]}])
+
+    with (
+        patch.object(runtime, "guest_uuid", return_value=str(runtime.DEV)),
+        patch.object(runtime, "panel_lock", return_value=dict(status_known=True, blocked=False)),
+        patch.object(runtime.isolation, "_api", side_effect=[[dict(project_id=project, status="opened")], nodes]),
+        patch.object(runtime.isolation, "_containers", return_value=containers),
+        patch.object(runtime, "run", side_effect=ip),
+        patch.object(runtime, "read_matrix", side_effect=AssertionError("Incomplete MAC audit passed")),
+    ):
+        return runtime.preflight(topology, guarded=True)
 
 
 class FakeRuntime:
@@ -79,7 +117,12 @@ class CaptureFailures(unittest.TestCase):
         label = Path(stdout.name).stem
         proc = Mock(args=cmd, returncode=None)
         proc.poll.side_effect = lambda: proc.returncode
-        proc.send_signal.side_effect = lambda sig: setattr(proc, "returncode", 0)
+        def finish(_sig):
+            proc.returncode = 0
+            stderr.write(b"0 packets dropped by kernel\n")
+            stderr.flush()
+
+        proc.send_signal.side_effect = finish
         self.processes[label] = proc
         stderr.write(b"tcpdump: listening on fixture\n")
         if label == "kc":
@@ -112,9 +155,66 @@ class CaptureFailures(unittest.TestCase):
                 raise ValueError("source failed")
         self.assertIn("fixture capture diagnostic", "\n".join(logged.output))
         self.assertIn("kc.pcap", "\n".join(logged.output))
+        self.assertEqual(self.processes["canary"].returncode, 0)
+
+    def test_netns_address_selects_tcpdump_source_and_canary_has_no_mac_filter(self):
+        live_mac = "02:00:00:00:00:37"
+        report = audit_with_changed_eth0("kc-01", live_mac)
+        self.assertFalse(report["passed"])
+        row = report["mac_audit"]["kc-01"]
+        self.assertNotEqual(row["registry_mac"], live_mac)
+        self.assertEqual((row["live_mac"], row["mac_filter_source"]), (live_mac, "container_netns"))
+        roles = ports_for("star")
+        with window.captures(roles, self.folder, report["macs"]):
+            for role in ("kc", "uso1", "uso2", "uso3", "canary"):
+                cmd = self.processes[role].args
+                self.assertEqual(cmd[-1], "ether proto 0x88b8" if role == "canary" else f"ether src {live_mac}")
+                self.assertEqual(cmd[cmd.index("-i") + 1], roles["kc" if role == "canary" else role][1])
+                self.assertEqual(cmd[cmd.index("-Q") + 1], "in" if role in ("kc", "canary") else "out")
+        self.assertEqual(self.processes["canary"].returncode, 0)
 
 
 class PairedMatrix(unittest.TestCase):
+    def test_each_mac_mismatch_or_missing_netns_archives_failure_before_window(self):
+        plan = runner.plan_series(topologies=["star"], levels=[30], repeats=1)
+        for node in (*runtime.DEVICE_NAMES, "bg-01"):
+            for address in ("02:00:00:00:00:37", None):
+                with self.subTest(node=node, netns=address):
+                    folder = self.folder / (node + ("-mismatch" if address else "-missing"))
+                    report = audit_with_changed_eth0(node, address)
+                    self.assertFalse(report["passed"])
+                    self.assertEqual(set(report["mac_audit"]), {*runtime.DEVICE_NAMES, "bg-01"})
+                    row = report["mac_audit"][node]
+                    self.assertIsNotNone(row["registry_mac"])
+                    self.assertNotEqual(row["registry_mac"], address)
+                    self.assertEqual(row["live_mac"], address)
+                    source = "container_netns" if address else "gns3_registry_fallback"
+                    self.assertEqual(row["mac_filter_source"], source)
+                    self.assertEqual(report["macs"][node], address or row["registry_mac"])
+                    real_ready = self.runtime.require_ready
+
+                    def require(name):
+                        if name == "star":
+                            return runtime.Runtime.require_ready(name)
+                        return real_ready(name)
+
+                    with (
+                        patch.object(runtime, "preflight", return_value=report),
+                        patch.object(self.runtime, "require_ready", side_effect=require),
+                        patch.object(self.runtime, "measure", side_effect=AssertionError("Measurement started")) as measure,
+                        self.assertRaises(runtime.PreflightFailure),
+                    ):
+                        runner.execute_series(plan, folder, runtime=self.runtime)
+                    measure.assert_not_called()
+                    receipt = json.loads((folder/"01-star-30"/"preflight-failed.json").read_bytes())
+                    self.assertEqual(receipt["mac_audit"][node], row)
+                    self.assertEqual(receipt["phase"], "prepare")
+                    self.assertIn(node, receipt["error"])
+                    index = json.loads((folder/"matrix-index.json").read_bytes())
+                    self.assertEqual((index["status"], index["windows"]), ("failed", []))
+                    self.assertTrue((folder/index["restoration"]["path"]).is_file())
+                    self.assertIsNone(self.runtime.owner)
+
     def test_child_failure_preserves_exit_code_and_both_streams_in_log_and_receipt(self):
         program = "import sys; print('port lookup'); print('no such port', file=sys.stderr); sys.exit(2)"
         with self.assertLogs("command_output", level="ERROR") as log:
@@ -326,23 +426,41 @@ class PairedMatrix(unittest.TestCase):
             self.assertEqual(row["timeline"][0]["sqNum"], 10)
             self.assertEqual(row["confrev_mismatches"], int(key.endswith("commands")))
 
-    def test_acquire_zero_reads_six_wire_pairs_without_invoking_source_or_adding_routes(self):
+    def acquire_passive_fixture(self, *, changed_source=None):
         project = DESCRIPTORS["star"][0]
+        macs = {name: f"02:42:00:00:00:{i:02x}" for i, name in enumerate((*runtime.DEVICE_NAMES, "bg-01"), 1)}
+        macs["uso-01"] = window.TARGETS[project][2]
         ready = dict(
             project_id=project,
             elf_sha256=BINARY,
             device_elf_sha256=DEVICE,
             kc01_sha256=KC["star"],
-            macs={"bg-01": "02:00:00:00:00:01", "uso-01": window.TARGETS[project][2]},
+            macs=macs,
+            mac_audit={n: dict(registry_mac=mac, live_mac=mac, mac_filter_source="container_netns")
+                       for n, mac in macs.items()},
         )
         doc = fixture(self.folder, "star", 0)
+        if changed_source:
+            frame = goose("kc01.commands", 1)
+            changed_frame = frame[:6] + bytes.fromhex(changed_source.replace(":", "")) + frame[12:]
+            # Only the two frames in [START, END) contribute to canary_frames and source MACs.
+            packets = [(START-1, frame), (START, changed_frame), (END-1, changed_frame), (END, frame)]
+            trace(self.folder, "canary", packets)
+            for role in ("kc", "uso1", "uso2", "uso3"):
+                trace(self.folder, role, [])
+            proof = evidence(self.folder/"kc.stderr", self.folder)
+            doc["metadata"].update(inventory=proof, isolation_before=proof, isolation_after=proof)
+            doc["telemetry"]["evidence"] = doc["final_ac5_readback"]["summary"] = proof
+        else:
+            for suffix in ("pcap", "stderr"):
+                shutil.copyfile(self.folder/f"kc.{suffix}", self.folder/f"canary.{suffix}")
         plan = runner.plan_series(topologies=["star"], levels=[0], repeats=1, measure_s=2, stationary=True)
         queue = dict(ports=doc["queues"]["ports"], qdisc_config_hash="b" * 64)
         row = dict(
             expected_egress_verified=False, expected_egress_role="uso1", ofports={"uso1": 3}, observed=[]
         )
         bounds = dict.fromkeys(
-            ("kc", "uso1", "uso2", "uso3"),
+            ("kc", "uso1", "uso2", "uso3", "canary"),
             dict(start_mono_ns=str(START - NS), end_mono_ns=str(END + 2 * NS), capture_drops=0),
         )
         for role in ("offered", "delivered", "witness2", "witness3"):
@@ -376,12 +494,34 @@ class PairedMatrix(unittest.TestCase):
                 plan["windows"][0], plan["timing"], self.folder, ready, threading.Event(), phases.append
             )
         self.assertEqual(phases, ["settle", "measure", "rx-tail", "queues", "cooldown"])
+        self.assertEqual(result["metadata"]["mac_audit"], ready["mac_audit"])
+        result["metadata"] = dict(doc["metadata"], **result["metadata"])
+        return render_run(**result, final_ac5_readback=doc["final_ac5_readback"])
+
+    def test_acquire_zero_reads_six_wire_pairs_without_invoking_source_or_adding_routes(self):
+        result = self.acquire_passive_fixture()
         self.assertFalse(result["background"]["generator_invoked"])
         for side in ("offered", "delivered"):
             self.assertEqual(result["background"][side]["frames"], 0)
         pairs = result["goose_transport"]["pairs"]
         self.assertEqual(len(pairs), 6)
         self.assertTrue(all(row["matched"] == 4 and row["lost"] == 0 for row in pairs.values()))
+        self.assertEqual(result["metadata"]["canary_frames"], 8)
+        self.assertEqual(result["metadata"]["canary_source_macs"], ["02:42:00:00:00:01"])
+
+    def test_canary_explains_empty_filtered_tx_without_admitting_the_window(self):
+        changed = "76:c2:d2:15:7e:36"
+        result = self.acquire_passive_fixture(changed_source=changed)
+        self.assertEqual(result["metadata"]["canary_frames"], 2)
+        self.assertEqual(result["metadata"]["canary_source_macs"], [changed])
+        self.assertTrue(all(pair["tx"] == 0 for pair in result["goose_transport"]["pairs"].values()))
+        rules = {rule["id"]: rule for rule in result["outcomes"]["rules"]}
+        self.assertEqual(result["outcomes"]["overall"], "fail")
+        self.assertEqual(rules["canary_frames"]["status"], "pass")
+        self.assertEqual((rules["complete_pairs"]["status"], rules["complete_pairs"]["value"]), ("fail", 0))
+        diagnostic = rules["complete_pairs"]["reason"]
+        self.assertIn("MAC filter 02:42:00:00:00:01 not seen", diagnostic)
+        self.assertIn(changed, diagnostic)
 
 
 class FixtureRoute(unittest.TestCase):

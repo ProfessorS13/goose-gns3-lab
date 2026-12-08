@@ -107,6 +107,7 @@ def write_json(path, obj):
 
 def execute_series(plan, folder, *, cancelled=None, progress=None, runtime=None):
     """Effects start only after canonical regeneration and admission. Caller owns the run folder."""
+    from matrix_runtime import PreflightFailure
     from run_artifact import evidence, render_run
 
     selected = plan_series(
@@ -150,6 +151,15 @@ def execute_series(plan, folder, *, cancelled=None, progress=None, runtime=None)
         if cancelled.is_set():
             raise InterruptedError("Matrix stopped")
 
+    def ready_report(topology, path, phase):
+        try:
+            report = runtime.require_ready(topology)
+        except PreflightFailure as exc:
+            write_json(path.parent / "preflight-failed.json", dict(exc.report, phase=phase, error=str(exc)))
+            raise
+        write_json(path, report)
+        return report
+
     try:
         checkpoint()
         with runtime.lease() as lease:
@@ -162,15 +172,13 @@ def execute_series(plan, folder, *, cancelled=None, progress=None, runtime=None)
                     sub.mkdir()
                     notify("prepare", win)
                     with runtime.guard(name, sub, lease):
-                        ready = runtime.require_ready(name)
-                        write_json(sub / "inventory.json", ready)
+                        ready = ready_report(name, sub / "inventory.json", "prepare")
                         notify("window", win)
                         blocks = runtime.measure(
                             win, plan["timing"], sub, ready, cancelled, lambda s: notify(s, win)
                         )
                         notify("readback", win)
-                        readback = runtime.require_ready(name)
-                        write_json(sub / "ac5-readback.json", readback)
+                        readback = ready_report(name, sub / "ac5-readback.json", "readback")
                         blocks["final_ac5_readback"] = dict(
                             status="pass",
                             project=readback["project_id"],
@@ -202,8 +210,7 @@ def execute_series(plan, folder, *, cancelled=None, progress=None, runtime=None)
                 finally:
                     try:
                         with runtime.guard("cascade", area, lease):
-                            restored = runtime.require_ready("cascade")
-                            write_json(area / "ac5-readback.json", restored)
+                            restored = ready_report("cascade", area / "ac5-readback.json", "restore")
                         index["restoration"] = evidence(area / "ac5-readback.json", folder)
                     except BaseException as exc:
                         index["restoration_error"] = f"{type(exc).__name__}: {exc}"

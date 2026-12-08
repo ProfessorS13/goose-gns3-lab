@@ -22,7 +22,7 @@ from matrix_runtime import STREAMS, active_sample, bg_state, git_head, ports_for
 from nps_live_source_calibration import clock_pair, packets, wall_time
 from nps_qos_compare import VOLATILE_QDISC_FIELDS
 from project_isolation import _api, DEFAULT_GNS3
-from run_artifact import evidence, SCHEMA_VERSION
+from run_artifact import canary_observation, evidence, SCHEMA_VERSION
 from run_transport import analyze_transport
 from scenario_traffic import TARGETS, fixture_sender
 from measurement_qos import read_matrix
@@ -214,11 +214,14 @@ def fixture_route(win, ready, folder, roles):
 
 @contextmanager
 def captures(roles, folder, macs):
+    kc, bg_mac = macs["kc-01"], macs["bg-01"]
+    if not all(re.fullmatch(r"[a-f0-9]{2}(:[a-f0-9]{2}){5}", mac) for mac in (kc, bg_mac)):
+        raise ValueError("Invalid fixture MAC")
     params = [
-        (r, r, "in" if r == "kc" else "out", macs["kc-01"], 2048) for r in ("kc", "uso1", "uso2", "uso3")
+        (r, r, "in" if r == "kc" else "out", f"ether src {kc}", 2048) for r in ("kc", "uso1", "uso2", "uso3")
     ]
     params += [
-        (r, t, d, macs["bg-01"], 48)
+        (r, t, d, f"ether src {bg_mac}", 48)
         for r, t, d in (
             ("offered", "bg", "in"),
             ("delivered", "uso1", "out"),
@@ -226,6 +229,7 @@ def captures(roles, folder, macs):
             ("witness3", "uso3", "out"),
         )
     ]
+    params.append(("canary", "kc", "in", "ether proto 0x88b8", 65535))
     bounds = {}
     with ExitStack() as stack:
         procs = []
@@ -247,7 +251,11 @@ def captures(roles, folder, macs):
                     proc.wait(5)
                 except subprocess.TimeoutExpired:
                     proc.terminate()
-                    proc.wait(5)
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(5)
 
             if proc.returncode and not (isinstance(exc, subprocess.CalledProcessError) and exc.cmd == proc.args):
                 try:
@@ -258,10 +266,8 @@ def captures(roles, folder, macs):
                     if hasattr(exc, "add_note"):
                         exc.add_note(str(cleanup_error))
 
-        for label, role, direction, mac, size in params:
+        for label, role, direction, capture_filter, size in params:
             tap = roles[role][1]
-            if not re.fullmatch(r"[a-f0-9]{2}(:[a-f0-9]{2}){5}", mac):
-                raise ValueError("Invalid fixture MAC")
             err = folder / (label + ".stderr")
             out = stack.enter_context((folder / (label + ".pcap")).open("xb"))
             log = stack.enter_context(err.open("xb"))
@@ -281,7 +287,7 @@ def captures(roles, folder, macs):
                 tap,
                 "-w",
                 "-",
-                f"ether src {mac}",
+                capture_filter,
             ]
             proc = subprocess.Popen(cmd, stdout=out, stderr=log, env={**os.environ, "LC_ALL": "C"})
             stack.push(partial(stop, label, proc, err))
@@ -624,6 +630,10 @@ def acquire(win, timing, folder, ready, cancelled, notify):
     def ref(n):
         return evidence(folder / n, folder)
 
+    canary = canary_observation(folder / "canary.pcap", epoch_start, epoch_end,
+                                stderr_path=folder / "canary.stderr", capture_drops=bounds["canary"]["capture_drops"])
+    canary_capture = dict(pcap=ref("canary.pcap"), stderr=ref("canary.stderr"), bounds=bounds["canary"])
+
     # Bind the original state and cleanup transcript to the hashed post-window snapshot.
     write_json(
         folder / "fdb-after.json",
@@ -651,6 +661,9 @@ def acquire(win, timing, folder, ready, cancelled, notify):
     return dict(
         metadata=dict(
             schema_version=SCHEMA_VERSION,
+            mac_audit=ready["mac_audit"],
+            canary_capture=canary_capture,
+            **canary,
             git_head=head,
             elf_sha256=ready["elf_sha256"],
             device_elf_sha256=ready["device_elf_sha256"],

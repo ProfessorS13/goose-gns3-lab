@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
+import struct
 
 from jsonschema import Draft202012Validator, FormatChecker
 
@@ -46,6 +48,40 @@ def _require(condition, error):
         raise ValueError(error)
 
 
+def canary_observation(path, start_ns, end_ns, *, stderr_path=None, capture_drops=None):
+    """Count complete GOOSE Ethernet frames and distinct source addresses in [start_ns, end_ns)."""
+    from run_transport import PCAP_FORMATS
+    sources = set()
+    frames = records = 0
+    with Path(path).open("rb") as file:
+        header = file.read(24)
+        _require(len(header) == 24 and header[:4] in PCAP_FORMATS, "canary: invalid PCAP header")
+        endian, scale = PCAP_FORMATS[header[:4]]
+        major, minor, _, _, snap, link = struct.unpack(endian + "HHiiII", header[4:])
+        _require((major, minor, link) == (2, 4, 1) and snap > 0, "canary: expected Ethernet PCAP v2.4")
+        while raw := file.read(16):
+            _require(len(raw) == 16, "canary: truncated PCAP record header")
+            sec, part, cap, wire = struct.unpack(endian + "IIII", raw)
+            _require(14 <= cap == wire <= min(snap, 65535) and part * scale < 10**9,
+                     "canary: truncated or invalid Ethernet record")
+            frame = file.read(cap)
+            _require(len(frame) == cap, "canary: truncated PCAP frame")
+            records += 1
+            kind = 12
+            while frame[kind:kind+2] in (b"\x81\x00", b"\x88\xa8"):
+                kind += 4
+            _require(frame[kind:kind+2] == b"\x88\xb8", "canary: non-GOOSE Ethernet record")
+            if start_ns <= sec * 10**9 + part * scale < end_ns:
+                frames += 1
+                sources.add(frame[6:12].hex(":"))
+    if stderr_path is not None:
+        transcript = Path(stderr_path).read_text(encoding="utf-8")
+        for label, expected in (("captured", records), ("dropped by kernel", capture_drops)):
+            found = re.findall(rf"^(\d+) packets? {label}\s*$", transcript, re.M)
+            _require(len(found) == 1 and int(found[0]) == expected, f"canary: inconsistent tcpdump {label} count")
+    return dict(canary_frames=frames, canary_source_macs=sorted(sources))
+
+
 def _observation_complete(obs, window):
     start = int(window["measure_start_mono_ns"])
     duration = window["measure_s"]
@@ -77,6 +113,31 @@ def _outcomes(metadata, background, queues, fdb, goose_transport, telemetry, fin
     rule("clock", "validity", int(gos["clock"]["suitable_for_latency"]), "==", 1, "boolean", gos["clock"]["evidence"])
     rule("complete_pairs", "validity", sum(p["coverage"] == "complete" and bool(p["tx"]) for p in pair_rows),
          "==", len(pair_rows), "pairs", proof)
+    if "canary_capture" in metadata:
+        canary = metadata["canary_capture"]
+        bounds = canary["bounds"]
+        window = metadata["window"]
+        covered = (int(bounds["start_mono_ns"]) <= int(window["measure_start_mono_ns"])
+                   and int(bounds["end_mono_ns"]) >= int(window["measure_end_mono_ns"]))
+        frames = metadata["canary_frames"]
+        if all(p["tx"] == 0 for p in pair_rows):
+            if not covered or bounds["capture_drops"]:
+                diagnosis = "canary coverage incomplete or capture drops observed"
+            elif not frames:
+                diagnosis = "no GOOSE observed by the canary on the KC TAP"
+            else:
+                audit = metadata["mac_audit"]["kc-01"]
+                selected = audit["live_mac"] or audit["registry_mac"]
+                sources = metadata["canary_source_macs"]
+                match = "seen" if selected in sources else "not seen"
+                diagnosis = f"canary observed GOOSE; MAC filter {selected} {match} among source MACs {sources}"
+            rules[-1]["reason"] += "; no measured TX: " + diagnosis
+        confirmed = sum(row["mac_filter_source"] == "container_netns" and row["live_mac"] == row["registry_mac"]
+                        for row in metadata["mac_audit"].values())
+        rule("verified_live_macs", "validity", confirmed, "==", 5, "nodes", metadata["inventory"])
+        rule("canary_coverage", "validity", int(covered), "==", 1, "boolean", canary["pcap"])
+        rule("canary_capture_drops", "validity", bounds["capture_drops"], "==", 0, "frames", canary["stderr"])
+        rule("canary_frames", "validity", frames, ">=", 1, "frames", canary["pcap"])
     capture_drops = [b["capture_drops"] for b in gos["capture_bounds"].values()]
     rule("capture_drops", "validity", None if None in capture_drops else sum(capture_drops), "==", 0, "frames", proof)
     for field in ("ambiguous", "censored", "rx_only", "lost", "duplicates"):
@@ -158,6 +219,14 @@ def validate_run(document, directory=None):
         raise ValueError(f"{error.json_path}: {error.message}")
     m = document["metadata"]
     w = m["window"]
+    if "mac_audit" in m:
+        for node, row in m["mac_audit"].items():
+            netns = row["mac_filter_source"] == "container_netns"
+            _require(row["live_mac"] == (row["registry_mac"] if netns else None),
+                     f"{node}: inconsistent live/registry MAC audit")
+        sources = m["canary_source_macs"]
+        _require(bool(sources) == bool(m["canary_frames"]) and len(sources) <= m["canary_frames"],
+                 "canary MAC count disagrees with frame count")
     _require(int(w["measure_end_mono_ns"]) - int(w["measure_start_mono_ns"]) == w["measure_s"] * 10**9,
              "Monotonic measurement bounds disagree with duration")
     kbps = live.matrix_rate_kbps(m["port_percent"])
@@ -190,6 +259,19 @@ def validate_run(document, directory=None):
             path = (base / relative).resolve()
             _require(path.is_relative_to(base) and path.is_file() and evidence(path,base)["sha256"] == sha,
                      "Missing or changed evidence: " + ref)
+    if directory is not None and "canary_capture" in m:
+        canary = m["canary_capture"]
+        brackets = gos["clock"]["offset_brackets"]
+        m0, u0 = (int(brackets[0][key]) for key in ("mono_ns", "realtime_ns"))
+        m1, u1 = (int(brackets[-1][key]) for key in ("mono_ns", "realtime_ns"))
+        _require(m1 > m0 and u1 > u0, "canary: non-increasing clock bracket")
+        def epoch(key):
+            return u0 + (int(w[key]) - m0) * (u1 - u0) // (m1 - m0)
+        observed = canary_observation(Path(directory) / canary["pcap"]["path"],
+                                      epoch("measure_start_mono_ns"), epoch("measure_end_mono_ns"),
+                                      stderr_path=Path(directory) / canary["stderr"]["path"],
+                                      capture_drops=canary["bounds"]["capture_drops"])
+        _require(all(m[key] == value for key, value in observed.items()), "canary: metadata differs from PCAP")
     fields = {k:v for k,v in document.items() if k != "outcomes"}
     _require(document["outcomes"] == _outcomes(**fields), "Recorded outcomes differ from measured fields")
     return document
