@@ -1,9 +1,17 @@
 (() => {
   "use strict";
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = {bindKernelLink, kernelReading};
+    return;
+  }
   if (window.gooseLabPanelInitialized) return;
   window.gooseLabPanelInitialized = true;
   const endpoint = document.currentScript?.dataset.panelApi || "http://127.0.0.1:3082";
   const projectPattern = /\/project\/([0-9a-f-]{36})(?:\/|$)/i;
+  function ovsProject() {
+    if (window.gooseLabApplication && !window.gooseLabApplication.isOvsProject()) return null;
+    return window.location.pathname.match(projectPattern);
+  }
   const labels = {waiting: "Ожидание", active: "Актуальна", expired: "Истекла"};
   const panButton = "button.pan-button";
   const activeSelection = "button.selection-button.mat-primary";
@@ -11,6 +19,8 @@
   const svgNamespace = "http://www.w3.org/2000/svg";
   const rateFormat = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 1, minimumFractionDigits: 1});
   const linkModels = new WeakMap();
+  let kernelStand, kernelCounters, kernelMatrix, kernelInventoryAt = 0, kernelMatrixAt = 0;
+  let kernelDock;
   const cards = new Set();
   const metricRequests = new Map();
   const metricLayouts = new Map();
@@ -33,6 +43,7 @@
   let graphButton;
   let trafficTableButton;
   let inspector;
+  let nodeDock;
   let workspace;
   let panelNotice;
   let configuredNodes = [];
@@ -84,6 +95,10 @@
         placement = `translate(${x} ${y})`;
         break;
       }
+      if (!placement && label.closest(".gp-kernel-link")) {
+        const mid = path.getPointAtLength(length/2);
+        placement = `translate(${mid.x + normalX*offset} ${mid.y + normalY*offset})`;
+      }
       label.setAttribute("visibility", placement ? "visible" : "hidden");
       if (placement) label.setAttribute("transform", placement);
     }
@@ -93,7 +108,10 @@
     if (layoutFrame) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = undefined;
-      if (observedMap?.isConnected) layoutLabels(observedMap);
+      if (observedMap?.isConnected) {
+        positionKernelLinks(observedMap);
+        layoutLabels(observedMap);
+      }
       positionPanel();
     });
   }
@@ -107,7 +125,7 @@
       linksMoved = true;
     }
     if (scale !== mapScale || linksMoved) requestLayout();
-    else if (changes.some(({target}) => target.matches("g.canvas, g.node_body"))) requestLayout();
+    else if (changes.some(({target}) => target.matches("g.canvas, g.node, g.node_body"))) requestLayout();
     mapScale = scale;
   });
   window.addEventListener("resize", requestLayout);
@@ -397,6 +415,66 @@
     return Number.isFinite(value) ? rateFormat.format(value) : "—";
   }
 
+  const deliveryPercentage = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 3});
+
+  function formatMetric(metric, value) {
+    if (!Number.isFinite(value)) return "—";
+    if (metric === "receiver_unseen") return String(value);
+    if (metric === "delivery_pct" || metric === "delivery_observed_pct") {
+      if (value >= 99.9995 && value < 100) return "< 100";
+      if (value > 0 && value < 0.0005) return "> 0";
+      return deliveryPercentage.format(value);
+    }
+    return formatTraffic(value);
+  }
+
+  function archivedShare(net, field) {
+    if (!net?.quality_ok || !(net.eligible > 0) || !Number.isFinite(net[field])) return "—";
+    return formatMetric("delivery_pct", net[field] * 100);
+  }
+
+  function archivedUnseen(net) {
+    if (!net?.quality_ok || !(net.eligible > 0) || !Number.isFinite(net.receiver_unseen)) return "—";
+    const ratio = archivedShare(net, "receiver_unseen_ratio");
+    const result = element("div", "", ratio === "—" ? String(net.receiver_unseen) : `${net.receiver_unseen} · ${ratio} %`);
+    if (Number.isFinite(net.rx_followup_min_ms)) {
+      const duration = formatTraffic(Math.floor(net.rx_followup_min_ms * 10) / 10);
+      result.append(element("div", "", `Наблюдение ≥ ${duration} мс`));
+    }
+    return result;
+  }
+
+  function egressUsage(reading) {
+    return reading?.status === "available" && Number.isFinite(reading.utilization_pct)
+      ? reading.utilization_pct : null;
+  }
+
+  function egressDescription(reading) {
+    const reasons = {no_egress_limit: "Выходной лимит выключен", limit_unverified: "Выходной лимит не подтверждён",
+      counters_unavailable: "Счётчики TAP недоступны", discontinuous: "Нарушена непрерывность счётчиков или лимита"};
+    const parts = [];
+    if (egressUsage(reading) == null) parts.push(reasons[reading?.status] || "Нет измерения загрузки выхода");
+    if (Number.isFinite(reading?.tx_bps)) parts.push(`TX ${formatTraffic(reading.tx_bps / 1000)} кбит/с`);
+    if (Number.isFinite(reading?.rx_bps)) parts.push(`RX ${formatTraffic(reading.rx_bps / 1000)} кбит/с`);
+    if (reading?.limit_bps > 0) parts.push(`лимит ${formatTraffic(reading.limit_bps / 1000)} кбит/с`);
+    return parts.join(" · ");
+  }
+
+  function archivedEgress(reading) {
+    if (!reading) return "—";
+    const details = element("details");
+    const usage = egressUsage(reading);
+    details.append(element("summary", "", usage == null ? "—" : `${formatTraffic(usage)} %`),
+      element("small", "", egressDescription(reading)));
+    const window = reading.window;
+    if (reading.counter_scope === "active") details.append(element("p", "", "Снимки активной фазы"));
+    if (window?.start_ns != null && window.end_ns != null) {
+      details.append(element("p", "", `Интервал счётчиков TAP · ${window.start_ns} – ${window.end_ns} нс Unix UTC`));
+    }
+    if (Number.isFinite(window?.duration_s)) details.append(element("p", "", `Длительность по монотонным часам · ${window.duration_s} с`));
+    return details;
+  }
+
   function linkLabelText(model) {
     const rate = index => formatTraffic(model.sample?.speed?.[index]);
     const speed = model.show_rate ? `↑${rate(0)} ↓${rate(1)} кбит/с` : "";
@@ -447,6 +525,82 @@
   document.addEventListener("pointerout", event => { if (!event.relatedTarget) hideTooltip(); });
   window.addEventListener("blur", hideTooltip);
 
+  function positionKernelLinks(map) {
+    for (const group of map.querySelectorAll("g.gp-kernel-link")) {
+      const matrix = group.getScreenCTM();
+      if (!matrix) continue;
+      const points = linkModels.get(group).ends.map(end => {
+        const icon = map.querySelector(`g.node[node_id="${CSS.escape(end.node_id)}"] g.node_body image`);
+        const transform = icon?.getScreenCTM();
+        if (!transform) return null;
+        const box = icon.getBBox();
+        return new DOMPoint(box.x + box.width / 2, box.y + box.height / 2)
+          .matrixTransform(transform).matrixTransform(matrix.inverse());
+      });
+      if (points.some(point => !point || !Number.isFinite(point.x) || !Number.isFinite(point.y))) {
+        group.style.display = "none";
+        continue;
+      }
+      group.style.display = "";
+      const [a, b] = points;
+      const d = `M${a.x},${a.y}L${b.x},${b.y}`;
+      for (const path of group.querySelectorAll("path")) {
+        if (path.getAttribute("d") !== d) path.setAttribute("d", d);
+      }
+    }
+  }
+
+  function bindKernelLink(group, currentEnds, open, toolActive) {
+    function choose(event) {
+      if (toolActive() || event.defaultPrevented) return;
+      if (event.type === "click" && event.button !== 0) return;
+      if (event.type === "keydown" && !["Enter", " "].includes(event.key)) return;
+      const ends = currentEnds();
+      if (ends?.length !== 2) return;
+      event.preventDefault();
+      event.stopPropagation();
+      open(ends);
+    }
+    group.addEventListener("click", choose);
+    group.addEventListener("keydown", choose);
+  }
+
+  function kernelReading(sample, port) {
+    if (!sample || sample.paused) return {};
+    const reading = sample.ports?.[port];
+    return {bps:reading?.tx_l1?.["1s"]?.bps, carrier:reading?.carrier, queues:reading?.queues};
+  }
+
+  function drawKernelLinks(map, models) {
+    const groups = new Map([...map.querySelectorAll("g.gp-kernel-link")]
+      .map(group => [group.dataset.kernelPort, group]));
+    const layer = map.querySelector("g.links");
+    for (const model of models) {
+      const ends = model.ends;
+      if (ends?.length !== 2 || !layer) continue;
+      const port = ends[0].tap;
+      let group = groups.get(port);
+      if (!group) {
+        group = svgElement("g", {class:"gp-kernel-link", "data-kernel-port":port, tabindex:0, role:"button"});
+        group.append(svgElement("path",{class:"ethernet_link gp-veth-stroke"}),
+          svgElement("path",{class:"gp-link-hit","aria-hidden":"true"}));
+        bindKernelLink(group, () => linkModels.get(group)?.ends, showKernelDock,
+          () => Boolean(document.querySelector(activeLinkTool)));
+        layer.append(group);
+      }
+      groups.delete(port);
+      linkModels.set(group, {ends});
+      group.setAttribute("aria-label", ends.map(e => e.name).join(" ↔ ") + " · Linux veth");
+      group.setAttribute("aria-pressed", String(kernelDock?.port === port));
+      const rates = ends.map(e => kernelReading(kernelCounters,e.tap).bps);
+      const summary = kernelCounters?.paused ? "L1 · пауза" :
+        "L1 ↑" + formatTraffic(rates[0] / 1000) + " ↓" + formatTraffic(rates[1] / 1000) + " кбит/с";
+      drawRateLabel(group.querySelector(".ethernet_link"), null, summary);
+    }
+    for (const stale of groups.values()) stale.remove();
+    if (kernelDock && !models.some(link=>link.ends?.[0]?.tap===kernelDock.port)) closeInspector();
+  }
+
   function drawLinkLabels(map, telemetry) {
     map.classList.add("gp-compact");
     for (const link of map.querySelectorAll("g.link[link_id]")) {
@@ -459,27 +613,31 @@
       const model = telemetry[link.getAttribute("link_id")];
       linkModels.set(link, model);
       updateTooltip(link, model);
-      const summary = model ? linkLabelText(model) : "";
-      let label = path.parentElement.querySelector(".gp-link-label");
-      if (!summary) {
-        label?.remove();
-        continue;
-      }
-      if (!label) {
-        label = svgElement("g", {class: "gp-link-label", visibility: "hidden"});
-        path.parentElement.append(label);
-      }
-      if (label.dataset.content !== summary) {
-        const text = svgElement("text", {"text-anchor": "middle", "dominant-baseline": "central"});
-        text.textContent = summary;
-        label.replaceChildren(text);
-        const {width, height} = text.getBBox();
-        label.prepend(svgElement("rect", {x: -width / 2 - 4, y: -height / 2 - 1,
-          width: width + 8, height: height + 2, rx: 4}));
-        label.dataset.content = summary;
-      }
+      drawRateLabel(path, model);
     }
+    drawKernelLinks(map, kernelStand?.kernel_links || []);
     requestLayout();
+  }
+
+  function drawRateLabel(path, model, summary = model ? linkLabelText(model) : "") {
+    let label = path.parentElement.querySelector(".gp-link-label");
+    if (!summary) {
+      label?.remove();
+      return;
+    }
+    if (!label) {
+      label = svgElement("g", {class: "gp-link-label", visibility: "hidden"});
+      path.parentElement.append(label);
+    }
+    if (label.dataset.content !== summary) {
+      const text = svgElement("text", {"text-anchor": "middle", "dominant-baseline": "central"});
+      text.textContent = summary;
+      label.replaceChildren(text);
+      const {width, height} = text.getBBox();
+      label.prepend(svgElement("rect", {x: -width / 2 - 4, y: -height / 2 - 1,
+        width: width + 8, height: height + 2, rx: 4}));
+      label.dataset.content = summary;
+    }
   }
 
   function drawNodeStatuses(map, states) {
@@ -516,6 +674,11 @@
 
   document.addEventListener("contextmenu", event => {
     if (!event.target.matches?.("path.gp-link-hit")) return;
+    if (event.target.closest(".gp-kernel-link")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     const path = event.target.parentElement.querySelector("path.ethernet_link");
     if (!path) return;
     event.preventDefault();
@@ -524,13 +687,117 @@
     setTimeout(() => { if (path.isConnected) linkMenu(path, clientX, clientY); }, 0);
   }, true);
 
+  function showKernelDock(ends) {
+    const port = ends[0].tap;
+    if (kernelDock?.port === port) return;
+    if (inspector?.hasEdits?.() && !window.confirm("Закрыть несохранённый черновик?")) return;
+    closeInspector();
+    const panel = element("aside","gs-dock gs-kernel-dock");
+    panel.setAttribute("aria-label","Межмостовой канал Linux veth");
+    const header = element("header");
+    const title = element("h2","","Межмостовой канал");
+    const close = element("button","gs-kernel-close","×");
+    close.setAttribute("aria-label","Закрыть карточку линии");
+    close.onclick = closeInspector;
+    header.append(title,close);
+    const carrier = element("span");
+    carrier.dataset.field = "carrier";
+    const meta = element("p","gs-kernel-meta");
+    meta.append("Linux veth (межмостовой) · carrier ",carrier);
+    panel.append(header,meta);
+    const sections = ends.map(end => {
+      const section = element("section","gs-kernel-direction");
+      section.dataset.port = end.tap;
+      const heading = element("h3");
+      const system = element("small");
+      const facts = element("dl","gs-object-facts");
+      const fields = {};
+      for (const [key,label] of [["l1","TX L1 · 1 с"],["status","Профиль выхода"],["drops","Сбросы"]]) {
+        fields[key] = element("dd");
+        fields[key].dataset.field = key;
+        facts.append(element("dt","",label),fields[key]);
+      }
+      const drops = Object.fromEntries(["Q0","Q1","Q2","Q3"].map(q => {
+        const n = element("span");
+        n.dataset.field = q;
+        fields.drops.append(n);
+        return [q,n];
+      }));
+      const configure = element("button","gs-kernel-configure","Настроить выход →");
+      configure.onclick = () => requestWorkspacePage(workspaceUrl("stand", {labObject:end.node_id, labPort:end.tap}));
+      section.append(heading,system,facts,configure);
+      panel.append(section);
+      return {port:end.tap,heading,system,fields,drops,configure};
+    });
+    const notice = element("p","gs-kernel-meta");
+    panel.append(notice);
+    kernelDock = {port,panel,carrier,sections,notice};
+    document.body.append(panel);
+    kernelMatrixAt = 0;
+    observedMap?.querySelector(`g.gp-kernel-link[data-kernel-port="${CSS.escape(port)}"]`)?.setAttribute("aria-pressed","true");
+    paintKernelDock();
+  }
+
+  function paintKernelDock() {
+    if (!kernelDock || !kernelStand) return;
+    const {sections,carrier,notice} = kernelDock;
+    const bits = [];
+    for (const section of sections) {
+      const name = window.GooseTopology.port(kernelStand,section.port,kernelMatrix);
+      const data = kernelReading(kernelCounters,section.port);
+      const row = kernelMatrix?.ports?.find(p=>p.port===section.port);
+      const state = row && window.GooseStandNetwork.portState(row);
+      section.heading.textContent = name.label;
+      section.system.textContent = name.system;
+      section.fields.l1.textContent = Number.isFinite(data.bps) ? formatTraffic(data.bps/1000) + " кбит/с" : "—";
+      section.fields.status.textContent = (!kernelCounters?.paused && {ok:"OK",exception:"Исключение",drift:"Drift"}[state]) || "—";
+      section.fields.status.dataset.state = kernelCounters?.paused ? "" : state || "";
+      for (const [q,label] of Object.entries(section.drops)) label.textContent = q + " " + (data.queues?.[q]?.drops ?? "—");
+      bits.push(data.carrier ?? "—");
+    }
+    carrier.textContent = bits.join("/");
+    notice.hidden = !kernelCounters?.paused;
+    notice.textContent = kernelCounters?.reason || "Опрос приостановлен.";
+  }
+
+  async function refreshKernelData(request, isCurrent) {
+    let stand = kernelStand;
+    const now = Date.now();
+    if (!stand || (!stand.kernel_links.length && now - kernelInventoryAt >= 10000)) {
+      stand = await request("/stand");
+      if (!isCurrent()) return;
+      kernelStand = stand;
+      kernelInventoryAt = now;
+    }
+    let counters = null;
+    if (stand.kernel_links.length) {
+      counters = await request("/stand-counters");
+      if (!isCurrent()) return;
+      if (!counters.paused && counters.topology_revision !== stand.topology_revision) {
+        stand = await request("/stand");
+        if (!isCurrent()) return;
+        kernelInventoryAt = now;
+        kernelMatrixAt = 0;
+      }
+    }
+    kernelStand = stand;
+    kernelCounters = counters;
+    if (kernelDock && !counters?.paused && now - kernelMatrixAt >= 5000) {
+      const matrix = await request("/project-qos");
+      if (!isCurrent()) return;
+      kernelMatrix = matrix;
+      kernelMatrixAt = now;
+    }
+    paintKernelDock();
+  }
+
   let liveMapSamples = {};
   async function refreshMap() {
     try {
-      const project = window.location.pathname.match(projectPattern);
+      const project = ovsProject();
       const map = project && document.querySelector("svg#map");
       if (workspace && workspace.project !== project?.[1]) disposeWorkspace();
-      if (map !== observedMap) {
+      if (map !== observedMap || (cardProject && cardProject !== project?.[1])) {
         geometry.disconnect();
         if (map) geometry.observe(map, {subtree: true, attributes: true, attributeFilter: ["d", "transform"]});
         hideTooltip();
@@ -557,15 +824,45 @@
         observedMap = map;
         deviceStatuses = {};
         liveMapSamples = {};
+        kernelStand = kernelCounters = kernelMatrix = undefined;
+        kernelInventoryAt = kernelMatrixAt = 0;
         metricRequests.clear();
       }
       if (!map || document.hidden) return;
       if (workspace && !["topology", "metrics"].includes(workspace.page)) return;
-      let data;
+      if (nodeDock?.paused()) return;
+      let data, lockKnown = false;
       try {
-        data = await call(endpoint + "/panel/" + project[1] + "/map", undefined, AbortSignal.timeout(8000));
+        const isCurrent = () => map.isConnected && ovsProject()?.[1] === project[1] &&
+          (!workspace || ["topology","metrics"].includes(workspace.page));
+        const request = path => call(endpoint + "/panel/" + project[1] + path, undefined, AbortSignal.timeout(8000));
+        const lock = await request("/console-lock");
+        lockKnown = lock.status_known === true;
+        if (!isCurrent()) return;
+        if (lock.status_known !== true || lock.blocked !== false) {
+          kernelCounters = {paused:true,reason:lock.reason};
+          kernelMatrixAt = 0;
+          if (!workspace) mountWorkspace(project[1],map);
+          drawKernelLinks(map,kernelStand?.kernel_links || []);
+          paintKernelDock();
+          return;
+        }
+        if (!workspace || workspace.page === "topology") {
+          try { await refreshKernelData(request,isCurrent); }
+          catch (error) {
+            if (!isCurrent()) return;
+            kernelCounters = {paused:true,reason:"Чтение ядерного канала недоступно. " + error.message};
+            paintKernelDock();
+          }
+          if (!isCurrent()) return;
+        }
+        data = await request("/map");
       } catch (error) {
-        if (!map.isConnected || window.location.pathname.match(projectPattern)?.[1] !== project[1]) return;
+        if (!map.isConnected || ovsProject()?.[1] !== project[1]) return;
+        if (!lockKnown) kernelCounters = {paused:true,reason:error.message};
+        drawKernelLinks(map,kernelStand?.kernel_links || []);
+        requestLayout();
+        paintKernelDock();
         if (!panelNotice) {
           panelNotice = element("div", "gp-panel-notice");
           const text = element("span");
@@ -600,7 +897,7 @@
         }
         return;
       }
-      if (map.isConnected && window.location.pathname.match(projectPattern)?.[1] === project[1]) {
+      if (map.isConnected && ovsProject()?.[1] === project[1]) {
         panelNotice?.remove();
         panelNotice = undefined;
         deviceStatuses = data.nodes || {};
@@ -711,7 +1008,9 @@
       for (const value of sample[metric] || []) if (Number.isFinite(value)) peak = Math.max(peak, value);
     }
     const exponent = 10 ** Math.floor(Math.log10(peak));
-    const scale = metric === "delivery_pct" ? 100 : Math.ceil(peak / exponent) * exponent;
+    let scale = Math.ceil(peak / exponent) * exponent;
+    if (metric === "delivery_pct" || metric === "delivery_observed_pct") scale = 100;
+    if (metric === "egress_utilization_pct") scale = Math.max(100, scale);
     chart.replaceChildren();
     function label(x, y, caption, anchor) {
       const text = svgElement("text", {x, y, "text-anchor": anchor});
@@ -742,7 +1041,7 @@
         chart.append(svgElement("circle", {cx, cy, r: 2.4, class: "gp-delivery-point"}));
       }
     }
-    for (const direction of discrete ? [] : [0, 1]) {
+    for (const direction of discrete ? [] : metric === "egress_utilization_pct" ? [1] : [0, 1]) {
       let drawing = false;
       let path = "";
       for (const point of plotPoints(data.samples, sample => sample[metric]?.[direction], xAt, false)) {
@@ -795,9 +1094,10 @@
       cursor.setAttribute("x1", position);
       cursor.setAttribute("x2", position);
       cursor.style.display = "";
-      const display = point[metric].map(formatTraffic);
+      const display = point[metric].map(value => formatMetric(metric, value));
       const time = chartTime.format(axes.dateAt(point.at));
       tooltip.textContent = discrete ? `${time} · ${display[0]}`
+        : metric === "egress_utilization_pct" ? `${time} · OVS → устройство · ${display[1]} % · ${egressDescription(point.egress)}`
         : `${time} · ↑ ${display[0]} · ↓ ${display[1]}`;
       tooltip.hidden = false;
       tooltip.style.left = Math.max(0, Math.min(surface.clientWidth - tooltip.offsetWidth, position + 10)) + "px";
@@ -816,6 +1116,7 @@
 
   const trafficMetrics = [
     ["speed", "Скорость · кбит/с"], ["packets", "Пакеты · пак/с"], ["drops", "Локальные дропы TAP · за интервал"],
+    ["egress_utilization_pct", "Загрузка выхода OVS · % от лимита"],
   ];
 
   function trafficTableView() {
@@ -837,6 +1138,12 @@
     }
     return {table, update(sample) {
       for (const [metric, cells] of rows) {
+        if (metric === "egress_utilization_pct") {
+          cells[0].textContent = "—";
+          cells[1].textContent = formatTraffic(egressUsage(sample?.egress));
+          cells[1].title = egressDescription(sample?.egress);
+          continue;
+        }
         cells.forEach((cell, index) => { cell.textContent = formatTraffic(sample?.[metric]?.[index]); });
       }
     }};
@@ -845,7 +1152,10 @@
   const deliveryMetrics = [
     ["delay_p95", "Задержка p95 · мкс", sample => sample?.delay?.p95_us],
     ["jitter_p95", "Джиттер p95 · мкс", sample => sample?.jitter?.p95_us],
-    ["delivery_pct", "Доставка · %", sample => sample?.delivery_pct],
+    ["delivery_pct", "Приём на TAP ≤ 100 мс · %", sample => sample?.status === "ok" ? sample.delivery_pct : null],
+    ["delivery_observed_pct", "Приём на TAP до конца наблюдения · %", sample => sample?.status === "ok" ? sample.delivery_observed_pct : null],
+    ["receiver_unseen", "Без приёма на TAP до конца наблюдения · кадров",
+      sample => ["ok", "no_frames"].includes(sample?.status) ? sample.receiver_unseen : null],
   ];
 
   function deliveryName(pair) {
@@ -877,7 +1187,7 @@
       return "Обратный порядок меток";
     }
     if (sample.status === "no_frames") return "Нет кадров издателя";
-    return `${sample.observed}/${sample.sent} кадров · ${formatTraffic(sample.window_s)} с`;
+    return `${sample.observed}/${sample.sent} кадров за ≤ 100 мс · окно ${formatTraffic(sample.window_s)} с`;
   }
 
   function applicationStatus(application) {
@@ -908,8 +1218,8 @@
     const status = element("p", "gp-muted");
     const table = element("table", "gp-traffic-table gp-delivery-table");
     const header = table.createTHead().insertRow();
-    const counters = detailed ? ["На входе", "На выходе", "Принято ПО"] : ["Вход / выход / ПО"];
-    const columns = ["Поток и пара", ...counters, "Задержка p95, мкс", "Джиттер p95, мкс", "Доставка, %"];
+    const counters = detailed ? ["Пригодных TX", "RX ≤ 100 мс", "Подтверждено ПО"] : ["Пригодных TX / RX ≤ 100 мс / ПО"];
+    const columns = ["Поток и пара", ...counters, ...deliveryMetrics.map(([, title]) => title)];
     if (detailed) columns.push("Качество");
     for (const label of columns) {
       const heading = element("th", "", label);
@@ -955,11 +1265,11 @@
           return cell;
         });
         const countCell = cells.at(-1);
-        countCell.title = "Кадры на входном TAP / на выходном TAP / подтверждения подписчика";
+        countCell.title = "Пригодные кадры издателя / приём на TAP за 100 мс / подтверждения в журнале подписчика";
         if (app?.confirmed_by_run) {
           for (const [run, count] of Object.entries(app.confirmed_by_run)) countCell.title += `\n${run}: ${count}`;
         }
-        for (const [, , value] of deliveryMetrics) row.insertCell().textContent = formatTraffic(value(pair.latest));
+        for (const [metric, , value] of deliveryMetrics) row.insertCell().textContent = formatMetric(metric, value(sample));
         if (detailed) {
           const cell = row.insertCell();
           cell.textContent = cell.title = [deliveryStatus(sample), detail].filter(Boolean).join(" · ");
@@ -1036,8 +1346,7 @@
     const settings = element("details", "gp-graph-settings");
     const metricLabel = element("label", "gp-field");
     const metricPicker = element("select");
-    metricPicker.replaceChildren(...[...(host ? [] : [["all", "Все метрики"]]), ["speed", "Скорость"],
-      ["packets", "Пакеты в секунду"], ["drops", "Локальные дропы"], ...deliveryMetrics]
+    metricPicker.replaceChildren(...[...(host ? [] : [["all", "Все метрики"]]), ...trafficMetrics, ...deliveryMetrics]
       .map(([key, title]) => new Option(title, key)));
     metricLabel.append(element("span", "", host ? "Метрика графика" : "Показывать"), metricPicker);
     const windowLabel = element("label", "gp-field");
@@ -1311,6 +1620,7 @@
       deliveryInfo.textContent = pair ? deliveryStatus(latestWindow) :
         "Для линии нет настроенных пар издатель → подписчик.";
       legend.hidden = showDelivery && graph.metric !== "all";
+      legend.firstElementChild.hidden = graph.metric === "egress_utilization_pct";
       for (const [metric, {chart, values, section, surface, tooltip}] of charts) {
         const definition = deliveryMetrics.find(([key]) => key === metric);
         if (definition) {
@@ -1320,15 +1630,20 @@
           const series = pair.visible
             .map(point => ({at: point.at, [metric]: [value(point)]}));
           render({...data, samples: series}, true);
-          values.textContent = formatTraffic(value(latestWindow));
+          values.textContent = formatMetric(metric, value(latestWindow));
           continue;
         }
-        const current = sample?.[metric];
-        const display = index => formatTraffic(current?.[index]);
         section.hidden = graph.metric !== "all" && graph.metric !== metric;
         if (section.hidden) continue;
-        render(data, false);
-        values.textContent = `↑ ${display(0)}  ↓ ${display(1)}`;
+        if (metric === "egress_utilization_pct") {
+          const series = samples.map(point => ({at: point.at, egress: point.egress, [metric]: [null, egressUsage(point.egress)]}));
+          render({...data, samples: series}, false);
+          const usage = egressUsage(sample?.egress);
+          values.textContent = [usage == null ? "—" : `${formatTraffic(usage)} %`, egressDescription(sample?.egress)].join(" · ");
+        } else {
+          render(data, false);
+          values.textContent = `↑ ${formatTraffic(sample?.[metric]?.[0])}  ↓ ${formatTraffic(sample?.[metric]?.[1])}`;
+        }
         function render(plot, discrete) {
           if (host) chart.setAttribute("viewBox", `0 0 ${Math.max(220, surface.clientWidth)} 272`);
           const axes = drawTraffic(chart, plot, metric, discrete, Boolean(host));
@@ -1482,14 +1797,56 @@
   }
 
   const workspacePages = new Map([["topology", "Схема и устройства"],
+    ["stand", "Настройка стенда"],
     ["tests", "Сценарии и испытания"], ["analysis", "Анализ"], ["metrics", "Метрики"]]);
   const routeKeys = ["lab", "labRun", "labTab", "labScenario", "labMode", "labCompare", "labLeft", "labRight",
-    "t1", "t2", "flow", "device", "page"];
+    "t1", "t2", "flow", "device", "page", "labObject", "labPort"];
   const runPhases = {starting: "Запуск узлов", preparing: "Подготовка и захват", running: "Проигрывание",
     recording: "Сохранение результатов", stopping: "Остановка узлов", analyzing: "Расчёт доставки", completed: "Завершён",
     failed: "Ошибка прогона", cancelled: "Остановлен оператором"};
   const runActive = run => run && !["completed", "failed", "cancelled"].includes(run.status);
-  const runPhase = run => run.mode === "manual" && run.status === "running" ? "Идёт запись" : runPhases[run.status];
+  function runPhase(run) {
+    if (run.status === "running") {
+      if (run.mode === "manual") return "Идёт запись";
+      if (run.phase === "quiescing") return "Остановка генераторов и снимок счётчиков";
+      if (run.phase === "draining") {
+        const duration = run.capture_tail_requested_ms;
+        return Number.isFinite(duration) ? `Дозапись после остановки · не менее ${formatTraffic(duration / 1000)} с` :
+          "Дозапись после остановки";
+      }
+      if (run.phase === "active_tail") {
+        const duration = run.capture_tail?.seconds;
+        const anchor = run.capture_tail?.source === "last_applied" ? "после изменения" : "после выполнения сценария";
+        const label = `Работа трафика ${anchor}`;
+        return Number.isFinite(duration) ? `${label} · не менее ${formatTraffic(duration)} с` : label;
+      }
+      if (run.capture_tail?.status === "recording") {
+        const anchor = run.capture_tail.source === "last_applied" ? "после изменения" : "после сценария";
+        return `Запись ${anchor} · ${run.capture_tail.seconds} с`;
+      }
+    }
+    return runPhases[run.status];
+  }
+
+  function trafficPhasesSummary(run) {
+    const phases = run.traffic_phases;
+    if (!phases) return "";
+    let drain = "";
+    if (phases.status === "verified") {
+      const duration = phases.drain_duration_lower_bound_ns;
+      drain = Number.isFinite(duration) ? `Дозапись подтверждена ≥ ${formatTraffic(Math.floor(duration / 1e8) / 10)} с` :
+        "Дозапись подтверждена";
+    } else if (phases.status === "interrupted") {
+      drain = "Дозапись прервана";
+    } else if (phases.status === "unverified") {
+      drain = "Дозапись не подтверждена";
+    }
+    const active = run.capture_tail;
+    const anchor = active?.source === "last_applied" ? "после изменения" : "после выполнения сценария";
+    const activeTail = active?.status === "verified" && Number.isFinite(active.seconds) ?
+      `Работа трафика ${anchor} ≥ ${formatTraffic(active.seconds)} с` : "";
+    return [activeTail, drain].filter(Boolean).join(" · ");
+  }
 
   function workspaceUrl(page, params = {}) {
     const url = new URL(location.href);
@@ -1502,15 +1859,21 @@
   }
 
   function requestWorkspacePage(url) {
-    if (url.href === location.href || workspace.canLeave?.() === false) return;
-    history.pushState(history.state, "", url);
-    renderWorkspace();
+    if (url.href === location.href) return;
+    const visit = () => { history.pushState(history.state, "", url); renderWorkspace(); };
+    if (workspace.stand) workspace.stand.leave(visit);
+    else if (workspace.canLeave?.() !== false) visit();
   }
 
   function mountWorkspace(project, map) {
     const root = element("div", "gp-project-workspace");
     const header = element("header", "gp-project-header");
-    const brand = element("strong", "gp-project-brand", "GOOSE Lab");
+    const brand = element(window.gooseLabApplication ? "button" : "strong", "gp-project-brand", "GOOSE Lab");
+    if (window.gooseLabApplication) {
+      brand.type = "button";
+      brand.setAttribute("aria-label", "GOOSE Lab — проекты контроллера стенда");
+      brand.onclick = window.gooseLabApplication.openCatalog;
+    }
     const nav = element("nav", "gp-project-nav");
     nav.setAttribute("aria-label", "Разделы проекта");
     const content = element("main", "gp-workspace-page");
@@ -1552,7 +1915,7 @@
   function renderWorkspace() {
     const {project, nav, content, native, nativeInert} = workspace;
     workspace.cleanup?.();
-    workspace.cleanup = workspace.canLeave = undefined;
+    workspace.cleanup = workspace.canLeave = workspace.stand = undefined;
     const params = new URLSearchParams(location.search);
     const legacyEditor = params.get("lab") === "scenarios";
     const page = legacyEditor ? "tests" : workspacePages.has(params.get("lab")) ? params.get("lab") : "topology";
@@ -1576,6 +1939,13 @@
     content.replaceChildren();
     content.hidden = topology;
     content.scrollTop = 0;
+    if (!topology) closeInspector();
+    if (page === "stand") {
+      const stand = window.GooseStand.mount(content, {project, objectId:params.get("labObject"),port:params.get("labPort"),
+        call:(path,data,signal) => call(endpoint + path,data,signal)});
+      workspace.stand = stand;
+      workspace.cleanup = stand.dispose;
+    }
     if (page === "tests") {
       if (params.get("labMode") === "manual") openManualRecording(project, content);
       else openScenarios(project, content, !legacyEditor && params.get("labMode") !== "edit", params.get("labScenario"));
@@ -1593,11 +1963,32 @@
 
   window.addEventListener("popstate", () => {
     if (!workspace || !location.pathname.includes(workspace.project)) return;
+    const restored = new URL(location.href);
+    const previous = new URL(workspace.href);
+    restored.searchParams.delete("labCatalog");
+    previous.searchParams.delete("labCatalog");
+    if (restored.href === previous.href) return;
+    if (workspace.stand?.dirty()) {
+      history.replaceState(history.state, "", workspace.href);
+      workspace.stand.leave(() => {history.pushState(history.state,"",restored);renderWorkspace();});
+      return;
+    }
     if (workspace.canLeave?.() === false) {
       history.pushState(history.state, "", workspace.href);
       return;
     }
     renderWorkspace();
+  });
+  window.addEventListener("goose-project-leave", event => {
+    if (workspace?.stand?.dirty()) {
+      event.preventDefault();
+      workspace.stand.leave(() => { if (event.detail?.href) location.assign(event.detail.href); });
+      return;
+    }
+    if (workspace?.canLeave?.() === false ||
+        (inspector?.hasEdits?.() && !window.confirm("Закрыть несохранённый черновик элемента схемы?"))) {
+      event.preventDefault();
+    }
   });
 
   function openManualRecording(project, host) {
@@ -1761,10 +2152,16 @@
     const trafficRate = control(trafficInputs, "Скорость, кбит/с · 0 без фона", "input");
     trafficRate.type = "number";
     trafficRate.min = 0;
-    trafficRate.max = 10000;
+    trafficRate.max = 125000;
     trafficRate.step = 1;
     trafficRate.value = 0;
-    trafficPanel.append(trafficInputs, element("p", "gp-muted", "Нетегированные кадры Ethernet на время прогона."));
+    const trafficPcp = control(trafficInputs, "Тег фоновых кадров", "select");
+    trafficPcp.append(new Option("Без тега", ""), ...Array.from({length: 8},
+      (_, pcp) => new Option(`VID 0 · PCP ${pcp}`, String(pcp))));
+    const trafficSize = control(trafficInputs, "Длина кадра без FCS, Б", "input");
+    Object.assign(trafficSize, {type: "number", min: 60, max: 1514, step: 1, value: 1000, required: true});
+    trafficPcp.addEventListener("change", () => { trafficSize.max = trafficPcp.value === "" ? 1514 : 1518; });
+    trafficPanel.append(trafficInputs);
     const experiment = element("section", "gp-section gp-experiment");
     experiment.append(element("h2", "", "Регистрация всего проекта"),
       element("p", "gp-muted", "Захват всех GOOSE-потоков на портах и журнал каждого устройства. Устройство и пару можно выбрать в анализе."));
@@ -1793,7 +2190,7 @@
     file.type = "file";
     file.accept = ".goose,.json,application/json,text/plain";
     file.hidden = true;
-    let streams = [], scenarios = [], id = "", revision = 0, dirty = false;
+    let streams = [], scenarios = [], id = "", revision = 0, dirty = false, imported = null;
     let run, polling, stopRequested;
     const tabs = element("nav", "gp-experiment-nav");
     tabs.setAttribute("aria-label", "Сценарии и испытания");
@@ -1817,7 +2214,8 @@
     refreshLinks();
     function selectedTraffic() {
       const rate = trafficRate.valueAsNumber || 0;
-      return rate ? {source: trafficSource.value, target: trafficTarget.value, rate_kbps: rate} : null;
+      return rate ? {source: trafficSource.value, target: trafficTarget.value, rate_kbps: rate,
+        frame_bytes: trafficSize.valueAsNumber, ...(trafficPcp.value === "" ? {} : {pcp: Number(trafficPcp.value)})} : null;
     }
     function experimentPayload() {
       const deadlines = {max_late_us: maxLateness.valueAsNumber, max_skew_us: maxSkew.valueAsNumber};
@@ -1855,7 +2253,7 @@
       preparationReport.append(checks);
     }
     const prepare = button(experiment, "Проверить перед запуском", () => perform(async () => {
-      if (!trafficRate.reportValidity() || !validLimits()) return;
+      if (!trafficRate.reportValidity() || (trafficRate.valueAsNumber && !trafficSize.reportValidity()) || !validLimits()) return;
       resetPreparation();
       status.textContent = "Проверяем настройки испытания…";
       preparation = await call(`${url}/${id}/prepare`, experimentPayload(), AbortSignal.timeout(15000));
@@ -1865,7 +2263,7 @@
       renderRun();
     }), true);
     experiment.append(preparationReport);
-    for (const input of [trafficSource, trafficTarget, trafficRate, maxLateness, maxSkew]) {
+    for (const input of [trafficSource, trafficTarget, trafficRate, trafficPcp, trafficSize, maxLateness, maxSkew]) {
       input.addEventListener("input", () => {
         if (testing) { status.textContent = ""; resetPreparation(); }
       });
@@ -1901,6 +2299,7 @@
       refreshLinks();
       name.value = item?.scenario.name || "";
       code.value = item?.script || "";
+      imported = item?.source ? {source: item.source, name: name.value, script: code.value} : null;
       dirty = false;
       selectList();
       resetPreparation();
@@ -1921,7 +2320,9 @@
         } catch (error) { scenarioPicker.value = id; throw error; }
       });
     };
-    const payload = () => ({revision, name: name.value, script: code.value});
+    const payload = () => imported?.name === name.value && imported.script === code.value
+      ? {revision, name: name.value, source: imported.source}
+      : {revision, name: name.value, script: code.value};
     const check = data => call(url + "/check", data, AbortSignal.timeout(8000));
     button(commands, "Импорт файла", () => { if (allowDiscard()) file.click(); });
     file.onchange = () => perform(async () => {
@@ -1929,11 +2330,9 @@
       file.value = "";
       if (!selected) return;
       if (selected.size > 260000) throw new Error("Файл сценария слишком большой.");
-      const content = await selected.text();
-      const data = selected.name.toLowerCase().endsWith(".goose")
-        ? {name: selected.name.slice(0, -6), script: content, revision: 0}
-        : {scenario: JSON.parse(content), revision: 0};
-      load(await check(data));
+      const content = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(await selected.arrayBuffer());
+      const format = selected.name.toLowerCase().endsWith(".goose") ? "goose" : "json";
+      load(await check({name: selected.name.slice(0, -(format.length + 1)), source: {format, content}, revision: 0}));
       dirty = true;
       renderRun();
       status.textContent = "Файл загружен. Сохраните его в проекте.";
@@ -1964,7 +2363,7 @@
     }), true);
     const activeRun = () => runActive(run);
     const play = button(runBar, "Проиграть", () => perform(async () => {
-      if (!trafficRate.reportValidity() || !validLimits()) return;
+      if (!trafficRate.reportValidity() || (trafficRate.valueAsNumber && !trafficSize.reportValidity()) || !validLimits()) return;
       if (!window.confirm("Прогон перезапустит узлы этого проекта и остановит их после завершения. Начать?")) return;
       const payload = experimentPayload();
       if (testing) payload.preparation_revision = preparation.revision;
@@ -2006,10 +2405,11 @@
       resultButton.hidden = !run?.archive;
       toTests.disabled = !id || dirty;
       if (run?.archive) archive.href = `${runsUrl}/${run.id}/archive`;
-      const verdict = {verified: "Сроки подтверждены", violated: "Пределы времени превышены", unverified: "Сроки не подтверждены"};
+      const verdict = {passed: "Обязательные проверки пройдены", failed: "Нарушены обязательные пределы",
+        unverified: "Обязательные проверки не подтверждены"};
       runStatus.textContent = run
-        ? [run.scenario, run.deadlines && "Жёсткое реальное время", active && stopRequested ? "Запрошена остановка" : runPhase(run),
-          verdict[run.deadline_result?.status], run.error].filter(Boolean).join(" · ")
+        ? [run.scenario, active && stopRequested ? "Запрошена остановка" : runPhase(run),
+          !active && trafficPhasesSummary(run), verdict[run.mandatory_checks?.status], run.error].filter(Boolean).join(" · ")
         : "";
     }
     async function watchRun() {
@@ -2207,7 +2607,7 @@
       const actual = pair => {
         if (!measured(pair)) return "—";
         const net = pair.tap_delivery;
-        return `${net.observed} / ${net.eligible} (${number(net.delivery_ratio * 100)} %) · ${number(net.delay?.p95_us)} · ${number(net.jitter_abs?.p95_us)}`;
+        return `${net.observed} / ${net.eligible} · ${archivedShare(net, "delivery_ratio")} / ${archivedShare(net, "delivery_observed_ratio")} · ${number(net.delay?.p95_us)} / ${number(net.jitter_abs?.p95_us)}`;
       };
       const info = table(["Параметр", "Базовый прогон", "Второй прогон"], [
         ["Тип и название", ...data.runs.map(run => `${kind(run.mode)} · ${run.name} · ${run.id.slice(0, 8)}`)],
@@ -2239,9 +2639,9 @@
         JSON.stringify(one.ovs) === JSON.stringify(two.ovs) ? "" : "Настройки OVS отличаются.",
         JSON.stringify(one.qos) === JSON.stringify(two.qos) ? "" : "Настройки QoS отличаются."].filter(Boolean).join(" ");
       results.replaceChildren(info, element("p", "gp-muted", differences), element("h2", "", "Метрики по потокам"),
-        element("p", "gp-muted", "Для каждого прогона показаны кадры в срок, задержка p95 и джиттер p95. Разность считается как второй минус базовый."),
-        rows.length ? table(["Поток и пара", "Базовый · в срок / отправлено · p95 / джиттер, мкс",
-          "Второй · в срок / отправлено · p95 / джиттер, мкс", "Δ доставка, п. п.", "Δ p95, мкс",
+        element("p", "gp-muted", "Обе доли рассчитаны от пригодных кадров издателя. Приём до конца наблюдения учитывает и поздние кадры. Разность считается как второй минус базовый."),
+        rows.length ? table(["Поток и пара", "Базовый · в срок / пригодных · в срок / всего принято, % · p95 / джиттер, мкс",
+          "Второй · в срок / пригодных · в срок / всего принято, % · p95 / джиттер, мкс", "Δ приёма в срок, п. п.", "Δ p95, мкс",
           "Δ джиттер, мкс", "Качество", "Кадры"], rows) : element("p", "gp-muted", "Нет пар с проверяемыми измерениями."));
     }
 
@@ -2323,6 +2723,11 @@
       const metadata = element("p", "gp-muted",
         `${runLabels[run.status]} · ${displayDate(run.updated_ns)} по часам ВМ · ID ${run.id}`);
       detail.replaceChildren(heading, metadata);
+      if (run.execution_status) {
+        detail.append(element("p", "", `Исполнение прогона · ${runLabels[run.execution_status] ?? run.execution_status}`));
+      }
+      const phases = trafficPhasesSummary(run);
+      if (phases) detail.append(element("p", "gp-muted", phases));
       if (run.error) detail.append(element("p", "gp-result", run.error));
       if (data.archive_error) detail.append(element("p", "gp-result", data.archive_error));
       if (run.archive && !data.archive_error) {
@@ -2361,7 +2766,7 @@
         const rows = table.createTBody();
         for (const values of body) {
           const row = rows.insertRow();
-          for (const value of values) row.insertCell().textContent = value;
+          for (const value of values) row.insertCell().append(value instanceof Node ? value : String(value ?? "—"));
         }
         view.append(table);
         detail.append(view);
@@ -2370,10 +2775,19 @@
       const stepLabels = {applied: "Применено", no_change: "Значения совпали",
         missing: "Нет подтверждения", revision_conflict: "Конфликт ревизии",
         cannot_replace_dataset: "Ошибка применения"};
+      if (data.mandatory_checks) {
+        const checks = data.mandatory_checks;
+        const result = {passed: "В срок", failed: "Нарушено", unverified: "Не подтверждено", not_applicable: "Неприменимо"};
+        table("Обязательные проверки", ["Проверка", "Результат"], [
+          ["Расписание ≤ 1 мс", result[checks.schedule.status]],
+          ["Между TAP ≤ 100 мс", result[checks.tap.status]],
+          ["Новое состояние ≤ 3 мс", result[checks.tt6.status]],
+        ]);
+      }
       if (run.deadlines) {
         const verdicts = {verified: "Сроки подтверждены", violated: "Пределы времени превышены", unverified: "Сроки не подтверждены"};
         const observed = run.deadline_result;
-        detail.append(element("h3", "", "Жёсткое реальное время"),
+        detail.append(element("h3", "", "Допуски профиля сценария"),
           element("p", "", `${verdicts[run.deadline_result?.status] || verdicts.unverified} · опоздание ≤ ${run.deadlines.max_late_us} мкс · разброс ≤ ${run.deadlines.max_skew_us} мкс`));
         if (Number.isFinite(observed?.worst_lateness_ns)) {
           const lateness = formatTraffic(observed.worst_lateness_ns / 1000);
@@ -2431,6 +2845,8 @@
       for (const profile of Object.values(qosPorts)) {
         const ets = profile.backend === "tc-ets";
         detail.append(element("p", "gp-muted", egressLabel(profile)));
+        const status = qos.port_status?.[profile.port];
+        if (ets && status) detail.append(etsReadback(status));
         const beforeQueues = qos.port_status?.[profile.port]?.queues ?? qos.queues;
         const afterQueues = data.qos_after?.port_status?.[profile.port]?.queues ?? data.qos_after?.queues;
         if (data.qos_after?.revision === qos.revision && beforeQueues && afterQueues) {
@@ -2438,7 +2854,8 @@
           table(`Прирост счётчиков · ${profile.port}`, ["Очередь", "Кадров", "Байт", ets ? "Сбросов tc" : "Ошибок"],
             afterQueues.map(row => {
               const before = beforeQueues.find(item => item.id === row.id);
-              return [queueLabel(row, ets), delta(before?.packets, row.packets), delta(before?.bytes, row.bytes),
+              const verified = status?.verified && data.qos_after?.port_status?.[profile.port]?.verified;
+              return [queueLabel(row, profile, verified ? status : null), delta(before?.packets, row.packets), delta(before?.bytes, row.bytes),
                 ets ? delta(before?.drops, row.drops) : delta(before?.errors, row.errors)];
             }));
         }
@@ -2470,12 +2887,21 @@
           receiver_without_source: "Есть кадры подписчика без пары на входе",
           receiver_ambiguous: "Неоднозначное сопоставление",
           negative_timestamp_matches: "Нарушен порядок меток времени"};
-        table("Метрики по потокам и парам", ["Поток", "Издатель → подписчик", "В срок", "Поздно", "Не видно",
+        detail.append(element("p", "gp-muted", "Обе доли рассчитаны от пригодных кадров издателя. Загрузка выхода учитывает весь исходящий трафик линии за интервал счётчиков TAP. Раскройте значение для просмотра скорости, лимита и границ измерения."));
+        table("Метрики по потокам и парам", ["Поток", "Издатель → подписчик", "В срок / пригодных, кадров",
+          "Приём в срок, %", "Приём до конца наблюдения, %", "Поздно, кадров", "Без RX к концу наблюдения", "Загрузка выхода OVS, %",
           "p50, мкс", "p95, мкс", "p99, мкс", "Джиттер p95, мкс", "Приём ПО", "Качество"], delivery.pairs.map(row => {
           const net = row.tap_delivery;
           const app = row.application;
           const measured = net?.quality_ok && net.eligible > 0;
-          const loss = measured ? `${net.observed}/${net.eligible} · ${formatTraffic(net.delivery_ratio * 100)} %` : "—";
+          const outcome = (value, after) => {
+            if (!measured) return "—";
+            if (!Number.isFinite(after)) return value ?? "—";
+            const result = element("div", "", String(value ?? "—"));
+            result.append(element("div", "", `После t2 · ${after}`));
+            return result;
+          };
+          const counts = outcome(measured ? `${net.observed}/${net.eligible}` : null, net?.receiver_on_time_after_t2);
           const delay = measured && net.delay?.samples ? [net.delay.p50_us, net.delay.p95_us, net.delay.p99_us]
             .map(formatTraffic) : ["—", "—", "—"];
           const jitter = measured && net.jitter_abs?.samples ?
@@ -2486,9 +2912,29 @@
           const reason = row.reason || net?.quality_reasons?.map(key => quality[key] || key).join(". ")
             || (measured ? "Достаточно данных" : "Нет кадров с полным окном ожидания");
           return [row.epoch ? `${row.stream} · версия ${row.epoch}` : row.stream,
-            `${row.publisher} → ${row.subscriber}`, loss, measured ? net.receiver_after_deadline ?? "—" : "—",
-            measured ? net.receiver_unseen ?? "—" : "—", ...delay, jitter, appResult, reason];
+            `${row.publisher} → ${row.subscriber}`, counts, archivedShare(net, "delivery_ratio"), archivedShare(net, "delivery_observed_ratio"),
+            outcome(net?.receiver_after_deadline, net?.receiver_late_after_t2), archivedUnseen(net),
+            archivedEgress(row.egress ?? delivery.link_utilization?.[row.target_tap]), ...delay, jitter, appResult, reason];
         }));
+      }
+      if (delivery?.asdr?.publications?.length) {
+        const outcome = metric => {
+          if (!metric?.eligible) return {no_subscribers: "Нет подписчиков", not_applicable: "Не применимо",
+            no_events: "Нет изменений", no_tx: "Нет пригодных TX"}[metric?.status] ?? "Не подтверждено";
+          const ratio = metric.on_time_ratio == null ? "" : ` · ${formatTraffic(100 * metric.on_time_ratio)}%`;
+          const notes = [`вне срока ${metric.failed ?? "—"}`];
+          if (metric.unknown) notes.push(`не подтверждено ${metric.unknown}`);
+          if (metric.status === "partial" || metric.status === "unverified") notes.push("неполная выборка");
+          if (metric.on_time_ratio == null && metric.lower_ratio != null && metric.upper_ratio != null)
+            notes.push(`в наблюдаемой выборке ${formatTraffic(100 * metric.lower_ratio)}–${formatTraffic(100 * metric.upper_ratio)}%`);
+          return `${metric.on_time}/${metric.eligible}${ratio} · ${notes.join(" · ")}`;
+        };
+        table("Доставка всем подписчикам · ASDR", ["Издатель / поток", "DataSet", "Подписчики",
+          "Кадры ≤ 100 мс", "Состояния ≤ 3 мс"], delivery.asdr.publications.map(row => [
+          `${row.publisher} · ${row.stream}${row.epoch == null ? "" : ` · версия ${row.epoch}`}`,
+          row.dataset_ref || "—", (row.expected_subscribers || []).join(", ") || "—",
+          outcome(row.frame), outcome(row.state),
+        ]));
       }
       if (data.script) {
         const script = element("details", "gp-history-files");
@@ -2500,6 +2946,7 @@
     function render(data, url) {
       const pairs = data.report.pairs.flatMap(pair => pair.streams.map(stream => ({
         stream, pair: `${stream.publisher} → ${pair.subscriber}`, tap: pair.tap,
+        egress: stream.egress ?? pair.egress ?? data.report.link_utilization?.[pair.tap],
       })));
       const rowFilters = element("div", "gp-history-filters");
       const flow = select(rowFilters, "Поток");
@@ -2511,7 +2958,8 @@
       }
       const table = element("table", "gp-traffic-table gp-delivery-table");
       const head = table.createTHead().insertRow();
-      for (const label of ["Поток / пара", "Вход / выход / ПО", "P95, мкс", "Джиттер, мкс", "Доставка, %"]) {
+      for (const label of ["Поток / пара", "Пригодных TX / RX в срок / ПО", "P95, мкс", "Джиттер, мкс",
+        "Приём в срок, %", "Приём до конца наблюдения, %", "Без RX к концу наблюдения", "Загрузка выхода OVS, %"]) {
         const th = element("th", "", label);
         th.scope = "col";
         head.append(th);
@@ -2519,9 +2967,9 @@
       const rows = table.createTBody();
       function refreshRows() {
         rows.replaceChildren();
-        for (const {stream, pair, tap} of pairs) {
+        for (const {stream, pair, tap, egress} of pairs) {
           if ((flow.value && flow.value !== stream.stream) || (relation.value && relation.value !== pair)) continue;
-          const net = stream.tap_delivery;
+          const net = stream.tap_delivery || {};
           const app = stream.application;
           const row = rows.insertRow();
           const title = element("th", "", stream.stream);
@@ -2534,15 +2982,15 @@
           if (note) title.append(element("small", "", note));
           row.append(title);
           row.insertCell().textContent = net.quality_ok ?
-            [net.eligible, net.observed, app.confirmed ?? "—"].join(" / ") : "— / — / —";
-          for (const value of [net.delay?.p95_us, net.jitter_abs?.p95_us,
-                               net.delivery_ratio == null ? null : net.delivery_ratio * 100]) {
-            row.insertCell().textContent = formatTraffic(value);
-          }
+            [net.eligible, net.observed, app?.confirmed ?? "—"].join(" / ") : "— / — / —";
+          for (const value of [net.delay?.p95_us, net.jitter_abs?.p95_us]) row.insertCell().textContent = net.quality_ok ? formatTraffic(value) : "—";
+          for (const key of ["delivery_ratio", "delivery_observed_ratio"]) row.insertCell().textContent = archivedShare(net, key);
+          row.insertCell().append(archivedUnseen(net));
+          row.insertCell().append(archivedEgress(egress));
         }
         if (!rows.rows.length) {
           const cell = rows.insertRow().insertCell();
-          cell.colSpan = 5;
+          cell.colSpan = head.cells.length;
           cell.textContent = "В отчёте нет строк с такими параметрами.";
         }
       }
@@ -2571,7 +3019,12 @@
       const displayDate = (value) => new Date(value / 1e6).toLocaleString("ru-RU");
       const period = element("p", "gp-muted", bounds.length ?
         `${displayDate(Math.min(...bounds))} — ${displayDate(Math.max(...bounds))}` : "Границы измерения недоступны.");
-      detail.replaceChildren(period, rowFilters, table, files);
+      const wait = data.report.network_wait_ms;
+      const scope = [Number.isFinite(wait) ? `Срок доставки между TAP · ${wait} мс.` : "",
+        "Приём до конца наблюдения включает поздние кадры. Загрузка выхода относится ко всему исходящему трафику за интервал счётчиков TAP."].filter(Boolean).join(" ");
+      const scroll = element("div", "gp-table-scroll");
+      scroll.append(table);
+      detail.replaceChildren(period, element("p", "gp-muted", scope), rowFilters, scroll, files);
     }
 
     let request = 0;
@@ -2817,7 +3270,7 @@
 
   function list(parent, title, rows) {
     const section = element("section", "gp-section");
-    section.append(element("h3", "", title));
+    if (title) section.append(element("h3", "", title));
     const details = element("dl", "gp-list");
     for (const [label, value] of rows) {
       details.append(element("dt", "", label), element("dd", "", value));
@@ -2854,6 +3307,24 @@
       target[key] = value;
       change();
     }, type);
+  }
+
+  const datasetTypes = ["BOOLEAN", "INT32", "FLOAT32", "QUALITY", "UTC_TIME"];
+  function datasetInput(type) {
+    if (type === "BOOLEAN") return "checkbox";
+    return type === "UTC_TIME" ? "text" : "number";
+  }
+  function formatHint(input, type) {
+    if (type === "UTC_TIME") {
+      input.pattern = "[0-9A-Fa-f]{16}";
+      input.title = "8 октетов MMS UTC Time: 16 шестнадцатеричных цифр";
+      input.maxLength = 16;
+    } else if (type === "QUALITY") {
+      input.min = 0;
+      input.max = 8191;
+      input.step = 1;
+      input.title = "Маска 13 бит, 0–8191. Бит i соответствует позиции i в IEC Quality.";
+    }
   }
 
   function numberList(value) {
@@ -2919,7 +3390,7 @@
       const portsTable = element("table", "gp-property-table");
       portsTable.setAttribute("aria-label", "Порты OVS");
       const head = portsTable.createTHead().insertRow();
-      for (const title of ["Порт", "Подключение", "VLAN", "QoS, кбит/с"]) head.append(element("th", "", title));
+      for (const title of ["Порт", "Подключение", "VLAN", "QoS, Мбит/с"]) head.append(element("th", "", title));
       const body = portsTable.createTBody();
       const rows = new Map();
       const empty = element("p", "gp-muted", "Подходящих портов нет.");
@@ -2940,7 +3411,8 @@
       }
       ui.showAppliedQos(configs => {
         for (const [name, {qos}] of rows) {
-          qos.textContent = configs?.[name] ? formatTraffic(configs[name].limit_kbps) : "—";
+          qos.textContent = configs?.[name] ? String(configs[name].limit_kbps / 1000) : "—";
+          if (configs?.[name]) qos.title = configs[name].limit_kbps * 1000 + " бит/с";
         }
       });
       function filterRows() {
@@ -2962,19 +3434,8 @@
         const title = element("h3", "gp-property-heading", ovsPortTitle(name, data));
         const identity = element("div", "gp-inline-form");
         const peers = data.peers.map(item => `${item.name} · ${item.interface}`).join(", ");
-        const caption = element("p", "gp-muted", peers ? `OVS → ${peers}` : "Линия к порту не подключена.");
+        const caption = element("p", "gp-muted", peers ? `${model.title} → ${peers}` : "Линия к порту не подключена.");
         selected.append(title, caption);
-        if (data.in_cloud) {
-          const input = field(identity, "Имя порта в GNS3", data.label ?? name, () => {});
-          input.maxLength = 48;
-          input.required = true;
-          const rename = element("button", "gp-secondary", "Переименовать");
-          rename.type = "button";
-          rename.onclick = () => {
-            if (input.reportValidity()) changeOvsPort(name, "rename", {label: input.value, previous: data.label ?? name});
-          };
-          identity.append(rename);
-        }
         if (data.removable) {
           const remove = element("button", "gp-secondary", "Удалить порт");
           remove.type = "button";
@@ -2988,7 +3449,7 @@
         fields.append(element("h4", "", "VLAN"));
         const extra = element("details", "gp-disclosure gp-property-form");
         const extraFields = element("div", "gp-form-fields");
-        extra.append(element("summary", "", "Имя порта и входное ограничение"), extraFields);
+        extra.append(element("summary", "", "Порт и входное ограничение"), extraFields);
         if (identity.hasChildNodes()) extraFields.append(identity);
         const port = config.ports[name];
         if (port) {
@@ -3010,12 +3471,18 @@
               port.trunks = numberList(text);
               modify();
             });
+            if (port.mode !== "native-tagged") field(vlan, "Priority tags на выходе (VID 0)", port.priority_tags, value => {
+              port.priority_tags = value;
+              modify();
+            }, ["never", "if-nonzero", "always"]);
           }
           fields.append(vlan);
           renderVlan();
           if (port.rate !== null) {
-            editField(extraFields, "Входной лимит, кбит/с · 0 без лимита", port, "rate", change, "number");
-            editField(extraFields, "Допустимая пачка, кбит", port, "burst", change, "number");
+            field(extraFields, "Входной лимит, Мбит/с · 0 без лимита", port.rate / 1000, value => {
+              port.rate = Math.round(value * 1000); change();
+            }, "number").step = 0.001;
+            editField(extraFields, "Размер пачки входного ограничителя, кбит", port, "burst", change, "number");
           }
         } else {
           fields.append(element("p", "gp-muted", "Порт отсутствует на мосту OVS."));
@@ -3026,7 +3493,7 @@
         ui.selectPort(name);
       }
       scrolling.append(portsTable);
-      portEditor.append(toolbar, newPort, scrolling, empty, selected);
+      portEditor.append(ui.projectQos, toolbar, newPort, scrolling, empty, selected);
       ui.portSelector(name => { if (inventory.has(name)) renderPort(name); });
       filterRows();
       renderPort(inventory.has(ui.port) ? ui.port : inventory.keys().next().value);
@@ -3090,8 +3557,8 @@
     subscriptions.dataset.editor = "subscriber";
     const catalogState = element("p", "gp-result");
     catalogState.setAttribute("role", "status");
-    const addPublication = element("button", "gp-secondary", "+ Публикация");
-    const addSubscription = element("button", "gp-secondary", "Добавить подписку");
+    const addPublication = element("button", "gp-secondary", "Добавить GoCB");
+    const addSubscription = element("button", "gp-secondary", "Подписаться на GoCB");
     const refresh = element("button", "gp-secondary", "Обновить потоки");
     const picker = element("select");
     const pickerLabel = element("label", "gp-field");
@@ -3211,7 +3678,7 @@
       const datasetRows = datasetTable.createTBody();
       scrolling.append(datasetTable);
       dataset.append(scrolling);
-      const addField = element("button", "gp-secondary", "+ Поле DataSet");
+      const addField = element("button", "gp-secondary", "Добавить сигнал");
       const deleteFields = new Set();
       const datasetActions = element("div", "gp-editor-tabs");
       const generatorToggle = element("button", "gp-secondary", "Сгенерировать поля");
@@ -3224,12 +3691,12 @@
         generatorToggle.setAttribute("aria-expanded", String(!generator.hidden));
       };
       dataset.append(datasetActions, generator);
-      const counts = {BOOLEAN: 0, INT32: 0, FLOAT32: 0};
+      const counts = Object.fromEntries(datasetTypes.map(type => [type, 0]));
       for (const signal of stream.dataset) counts[signal.type]++;
       for (const type of Object.keys(counts)) {
         const input = field(generator, "Поля " + type, counts[type], value => { counts[type] = value; }, "number");
         input.min = 0;
-        input.max = 64;
+        input.max = 128;
         input.step = 1;
       }
       let seed = null;
@@ -3243,7 +3710,7 @@
       generationStatus.setAttribute("role", "status");
       generator.append(generate, generationStatus);
       function fieldButtons() {
-        addField.disabled = stream.dataset.length >= 64;
+        addField.disabled = stream.dataset.length >= 128;
         for (const button of deleteFields) button.disabled = stream.dataset.length <= 1;
       }
       function signalRow(signal) {
@@ -3253,15 +3720,15 @@
         const initial = row.insertCell();
         function renderInitial() {
           initial.replaceChildren();
-          editField(initial, "Начальное значение", signal, "initial", change,
-            signal.type === "BOOLEAN" ? "checkbox" : "number");
+          formatHint(editField(initial, "Начальное значение", signal, "initial", change,
+            datasetInput(signal.type)), signal.type);
         }
         field(typeCell, "Тип поля", signal.type, type => {
           signal.type = type;
-          signal.initial = type === "BOOLEAN" ? false : 0;
+          signal.initial = type === "UTC_TIME" ? "0000000000000000" : type === "BOOLEAN" ? false : 0;
           renderInitial();
           change();
-        }, ["BOOLEAN", "INT32", "FLOAT32"]);
+        }, datasetTypes);
         const deleteField = element("button", "gp-secondary gp-remove", "×");
         deleteField.setAttribute("aria-label", "Удалить поле DataSet");
         deleteField.onclick = () => {
@@ -3329,7 +3796,8 @@
       editField(advanced, "PCP", vlan, "pcp", change, "number");
       const timing = stream.goose.timing;
       editField(advanced, "TAL, мс", timing, "tal_ms", change, "number");
-      editField(advanced, "Период в установившемся режиме, мс", timing, "steady_interval_ms", change, "number");
+      editField(advanced, "Профиль ретрансляции", timing, "profile_kind", change, ["debug", "nps"]);
+      editField(advanced, "Установившийся интервал ретрансляции, мс", timing, "steady_interval_ms", change, "number");
       field(advanced, "Интервалы повторов, мс · через запятую", timing.retransmission_intervals_ms, text => {
         timing.retransmission_intervals_ms = numberList(text);
         change();
@@ -3377,7 +3845,7 @@
     const publisherList = element("div", "gp-form-fields");
     publisherList.dataset.editor = "publisher";
     const actions = element("div", "gp-editor-tabs");
-    const openBatch = element("button", "gp-secondary", "+ Публикации пакетом");
+    const openBatch = element("button", "gp-secondary", "Добавить GoCB пакетом");
     openBatch.type = "button";
     openBatch.setAttribute("aria-expanded", "false");
     actions.append(addPublication, openBatch);
@@ -3391,13 +3859,13 @@
     };
     const batchRows = element("div", "gp-form-fields");
     const groups = [];
-    const addGroup = element("button", "gp-secondary", "+ Группа DataSet");
+    const addGroup = element("button", "gp-secondary", "Добавить группу DataSet");
     const submitBatch = element("button", "gp-primary", "Добавить публикации в черновик");
     const batchStatus = element("p", "gp-result");
     batchStatus.setAttribute("role", "status");
     let mtu = 1500;
     function appendBatchGroup() {
-      const group = {copies: 1, counts: {BOOLEAN: 1, INT32: 0, FLOAT32: 0}, period_ms: 1000};
+      const group = {copies: 1, counts: Object.fromEntries(datasetTypes.map(type => [type, type === "BOOLEAN" ? 1 : 0])), period_ms: 1000};
       groups.push(group);
       const fields = element("div", "gp-form-fields gp-property-form");
       batchRows.append(fields);
@@ -3405,7 +3873,7 @@
       for (const type of Object.keys(group.counts)) {
         editField(fields, type, group.counts, type, () => {}, "number").min = 0;
       }
-      editField(fields, "Период публикации, мс", group, "period_ms", () => {}, "number").min = 1;
+      editField(fields, "Установившийся интервал ретрансляции, мс", group, "period_ms", () => {}, "number").min = 1;
       const remove = element("button", "gp-secondary", "Удалить группу");
       remove.onclick = () => {
         groups.splice(groups.indexOf(group), 1);
@@ -3522,20 +3990,391 @@
     renderStreamList(panel, rows, expanded);
   }
 
-  function egressLabel(config) {
-    const mode = config.backend === "tc-ets"
-      ? (config.priority_goose ? "Linux ETS · приоритет GOOSE" : "Linux ETS · равноправные очереди")
-      : (config.goose_min_kbps ? `гарантия GOOSE ${config.goose_min_kbps} кбит/с` : "общая очередь");
-    return `${config.port} · ${config.limit_kbps} кбит/с · ${mode}`;
+  function etsSettings(config, actual, preset) {
+    if (!config && !preset) return null;
+    config ??= preset;
+    const observed = actual?.effective || {};
+    const queues = config.queue_limits ?? observed.queue_limits?.value ??
+      (config.queue_limit_bytes ? Array.from({length: 4}, () => ({unit: "bytes", limit: config.queue_limit_bytes})) : preset?.queue_limits);
+    if (!queues) return null;
+    const strict = config.strict_bands ?? observed.strict_bands?.value ?? Number(Boolean(config.priority_goose));
+    const rules = observed.classifier_queues?.value || preset || {};
+    const quanta = config.ets_quanta_bytes || observed.ets_quanta_bytes?.value || preset?.ets_quanta_bytes;
+    const pcp = config.pcp_to_queue ?? rules.pcp_to_queue;
+    if (!pcp || !quanta) return null;
+    return {
+      queue_limits: queues.map(queue => ({...queue})),
+      strict_bands: strict,
+      ets_quanta_bytes: Array.from({length: queues.length - strict}, (_, i) => quanta[i] ?? quanta.at(-1)),
+      pcp_to_queue: pcp.slice(),
+      default_queue: config.default_queue ?? rules.default_queue,
+      untagged_goose_queue: Object.hasOwn(config, "untagged_goose_queue") ? config.untagged_goose_queue : rules.untagged_goose_queue,
+      tagged_goose_queue: Object.hasOwn(config, "tagged_goose_queue") ? config.tagged_goose_queue : rules.tagged_goose_queue,
+      htb: {...config.htb},
+    };
   }
 
-  function queueLabel(queue, ets) {
-    if (!ets) return queue.class === "goose" ? "GOOSE" : "Общая очередь";
-    const name = queue.class === "goose" ? "GOOSE / PCP" : queue.class === "pcp" ? "PCP" : "Общая";
-    return `${queue.id} · ${name}`;
+  function egressLabel(config) {
+    const mode = config.backend === "tc-ets"
+      ? `Linux ETS · полос ${config.queue_limits?.length ?? 4}, строгих ${config.strict_bands ?? Number(Boolean(config.priority_goose))}`
+      : (config.goose_min_kbps ? `гарантия GOOSE ${config.goose_min_kbps / 1000} Мбит/с` : "общая очередь");
+    return `${config.port} · ${config.limit_kbps / 1000} Мбит/с · ${mode}`;
+  }
+
+  function queueLabel(queue, config, status) {
+    if (config?.backend !== "tc-ets") return queue.class === "goose" ? "GOOSE" : "Общая очередь";
+    const settings = status?.verified && etsSettings(config, status);
+    if (!settings) return String(queue.id);
+    const labels = [String(queue.id), queue.id < settings.strict_bands ? "строгая" : "DRR"];
+    const pcp = settings.pcp_to_queue.flatMap((band, index) => band === queue.id ? [index] : []);
+    if (pcp.length) labels.push("PCP " + pcp.join(", "));
+    if (queue.id === settings.tagged_goose_queue) labels.push("тегированный GOOSE");
+    if (queue.id === settings.untagged_goose_queue) labels.push("нетегированный GOOSE");
+    if (queue.id === settings.default_queue) labels.push("остальные кадры");
+    return labels.join(" · ");
+  }
+
+  function etsReadback(status) {
+    const panel = element("details", "gp-disclosure");
+    panel.append(element("summary", "", "Факт в ядре · Linux и OVS · " + (status.verified ? "verified" : "drift")));
+    if (!status.verified) panel.append(element("p", "gp-result",
+      status.drift?.length ? "Расхождения · " + status.drift.join(", ") : "Полная сверка с ядром отсутствует."));
+    const entries = [
+      ["rate_bps", "Скорость HTB, Мбит/с"], ["ceil_bps", "Потолок HTB, Мбит/с"],
+      ["htb_class", "Класс HTB"], ["htb_default_class", "Класс HTB по умолчанию"],
+      ["queues", "Число полос ETS"], ["strict_bands", "Строгих полос"], ["ets_priomap", "Резервная карта ETS"],
+      ["ets_quanta_bytes", "Кванты DRR, байт"], ["queue_limits", "Лимиты FIFO по полосам"],
+      ["queue_limit_bytes", "Лимит каждой FIFO, байт"], ["pcp_to_queue", "Полосы для PCP 0–7"],
+      ["default_queue", "Полоса по умолчанию"], ["classifier_queues", "Правила классификации"],
+      ["htb_burst_bytes", "HTB burst, байт"], ["htb_cburst_bytes", "HTB cburst, байт"],
+      ["htb_quantum_bytes", "HTB quantum, байт"], ["ovs_priority_tags", "OVS priority-tags"],
+    ];
+    const sources = {lab_assumption: "параметр стенда", manual_override: "задано вручную",
+      kernel_default: "авто ядра", observed_legacy: "наблюдаемое значение", auto: "авто",
+      readback: "считано", unsupported: "не поддерживается"};
+    const flags = status.kernel?.offload || status.effective?.offload?.value || {};
+    const rows = Object.entries({rx: "rxvlan", tx: "txvlan", gro: "gro", tso: "tso", gso: "gso"})
+      .map(([key, name]) => [name, typeof flags[key]?.enabled === "boolean" ? (flags[key].enabled ? "on" : "off") : "unknown"]);
+    rows.push(["Port.qos", Array.isArray(status.ovs_qos) ? JSON.stringify(status.ovs_qos) : "unknown"],
+      ["OpenFlow", status.openflow_rules?.length ? status.openflow_rules.join("\n") : "unknown"]);
+    for (const [key, name] of entries) {
+      const item = status.effective?.[key];
+      if (!item) continue;
+      if (key === "queue_limit_bytes" && status.effective.queue_limits) continue;
+      if (status.effective.classifier_queues && ["pcp_to_queue", "default_queue"].includes(key)) continue;
+      let value = item.value;
+      if (["rate_bps", "ceil_bps"].includes(key)) value = `${value / 1000000} (${value} бит/с)`;
+      else if (key === "queue_limits") value = value.map(q => `${q.limit} ${q.unit === "packets" ? "пак." : "Б"}`).join(", ");
+      else if (key === "classifier_queues") value = `PCP 0–7 → ${value.pcp_to_queue.join(", ")} · ` +
+        `тегированный GOOSE → ${value.tagged_goose_queue ?? "по PCP"} · ` +
+        `нетегированный GOOSE → ${value.untagged_goose_queue ?? "по умолчанию"} · остальные → ${value.default_queue}`;
+      else if (Array.isArray(value)) value = value.join(", ") || "—";
+      else if (typeof value === "boolean") value = value ? "вкл." : "выкл.";
+      rows.push([name, `${value}${item.source ? " · " + (sources[item.source] ?? item.source) : ""}`]);
+    }
+    if (rows.length) list(panel, "", rows);
+    return panel;
+  }
+
+  function modelPassport(config, profiles) {
+    const section = element("details", "gp-disclosure");
+    section.append(element("summary", "", "Паспорт модели · только чтение"));
+    const record = profiles?.find(item => item.id === config?.profile_id);
+    const rows = [["Модель", record?.model || config?.profile_id || "unknown"],
+      ["Прошивка", record?.firmware || "unknown"], ["Среда", config?.media || "unknown"],
+      ["Паспортная скорость, Мбит/с", config?.speed_mbps ?? "unknown"]];
+    for (const [key, fact] of Object.entries(record?.passport?.parameters || {})) {
+      rows.push([key, fact.status === "unknown" || fact.value == null ? "unknown" : String(fact.value)]);
+    }
+    list(section, "", rows);
+    return section;
+  }
+
+  function projectPlan(result) {
+    const view = element("div", "gp-form-fields");
+    const diff = result.diff || [];
+    view.append(element("p", "", diff.length ? `Выходов в плане · ${diff.length}` : "Профили портов совпадают."));
+    if (result.measurement_warnings?.length) {
+      const warnings = element("ul", "gp-plan-diff");
+      for (const warning of result.measurement_warnings) warnings.append(element("li", "", warning));
+      view.append(element("strong", "", "Условия, препятствующие измерениям"), warnings);
+    }
+    for (const row of diff) {
+      const details = element("details", "gp-disclosure");
+      const changes = (row.changes || []).map(key => key === "limit_kbps" && row.before && row.after
+        ? `${row.before.limit_kbps / 1000} → ${row.after.limit_kbps / 1000} Мбит/с` : key);
+      changes.push(...row.kernel_drift || []);
+      details.append(element("summary", "", [row.bridge, row.port, changes.join(", ") || "параметры совпадают"].filter(Boolean).join(" · ")),
+        element("pre", "gp-scenario-report-code", JSON.stringify(row, null, 2)));
+      view.append(details);
+    }
+    if (Object.keys(result.mapping || {}).length || Object.keys(result.bridge_changes || {}).length) {
+      const details = element("details", "gp-disclosure");
+      details.append(element("summary", "", "Сопоставление портов и изменения моста"),
+        element("pre", "gp-scenario-report-code", JSON.stringify({mapping: result.mapping, bridge_changes: result.bridge_changes}, null, 2)));
+      view.append(details);
+    }
+    return view;
+  }
+
+  function drawProjectQos(panel, matrix, bridge, selectedPort, url, scope, switchScope, afterApply, busy) {
+    panel.replaceChildren();
+    const mode = field(panel, "Область настройки выходного QoS", scope, value => switchScope(value),
+      ["Профиль проекта (все рабочие выходы)", "Исключение для одного порта"]);
+    const isProject = mode.selectedIndex === 0;
+    const table = element("table", "gp-property-table gp-qos-matrix");
+    table.setAttribute("aria-label", "Рабочие выходы проекта");
+    const head = table.createTHead().insertRow();
+    for (const label of ["Мост / выход", "Профиль, Мбит/с", "Факт в ядре"]) head.append(element("th", "", label));
+    const body = table.createTBody();
+    for (const item of matrix.ports) {
+      const row = body.insertRow();
+      const location = row.insertCell();
+      location.textContent = [item.bridge, item.port].join(" / ");
+      if (item.peer) location.append(element("small", "", " → " + item.peer));
+      const rate = row.insertCell();
+      rate.textContent = item.config?.limit_kbps != null ? String(item.config.limit_kbps / 1000) : "—";
+      if (item.config) rate.title = item.config.limit_kbps * 1000 + " бит/с";
+      const status = row.insertCell();
+      status.textContent = item.verified ? "verified" : "drift · " + (item.drift || []).join(", ");
+      if (item.exception) status.append(element("small", "gp-qos-exception", "Отличается от профиля проекта"));
+      if (item.status) status.append(etsReadback(item.status));
+    }
+    const preflight = element("p", matrix.preflight?.passed ? "gp-muted" : "gp-result",
+      matrix.preflight?.passed ? "Preflight · проверка пройдена" : "Preflight · " +
+      (matrix.preflight?.violations || []).map(item => typeof item === "string" ? item : JSON.stringify(item)).join(", "));
+    panel.append(table, preflight);
+    if (!isProject) {
+      panel.append(element("p", "gp-muted", "Выберите выход в таблице портов коммутатора."));
+    }
+    const active = matrix.ports.find(item => item.port === selectedPort);
+    if (!isProject && !active?.exception) return;
+    const inputs = element("div", "gp-form-fields");
+    let target, template, selection;
+    if (isProject) {
+      selection = field(inputs, "Заданный профиль OVS/tc", "", () => changed(), []);
+      for (const item of matrix.profiles) selection.append(new Option(item.name, item.id));
+      if (matrix.templates?.length) selection.append(new Option("Сохранённый шаблон", "template"));
+      selection.value = matrix.profile_id || matrix.profiles[0]?.id || "";
+      template = field(inputs, "Шаблон", "", () => changed(), []);
+      for (const item of matrix.templates || []) template.append(new Option(item.name + " · " + item.count + " портов", item.id));
+      target = field(inputs, "Применить шаблон к", "project", () => changed(), []);
+      target.append(new Option("Существующий проект", "project"), new Option("Коммутатор " + bridge, bridge));
+      target.value = "project";
+    }
+    const bar = element("div", "gp-editor-tabs");
+    const preview = element("button", "gp-secondary", isProject ? "Предпросмотр проекта" : "Вернуть порт к профилю проекта");
+    const apply = element("button", "gp-primary", "Применить проверенный план");
+    const refresh = element("button", "gp-secondary", "Обновить матрицу");
+    bar.append(preview, apply, refresh);
+    const output = element("div", "gp-form-fields");
+    const note = element("p", "gp-result");
+    note.setAttribute("role", "status");
+    const presetDetails = element("div", "gp-form-fields");
+    let checked;
+    function changed() {
+      checked = null;
+      apply.hidden = true;
+      output.replaceChildren();
+      note.textContent = "";
+      if (template) template.parentElement.hidden = target.parentElement.hidden = selection.value !== "template";
+      presetDetails.replaceChildren();
+      const preset = matrix.profiles.find(item => item.id === selection?.value)?.config;
+      if (preset) {
+        const parameters = etsSettings(preset);
+        if (parameters) {
+          const settings = etsEditor(parameters, preset, () => preset.limit_kbps / 1000, () => {});
+          for (const control of settings.querySelectorAll("input, select")) control.disabled = true;
+          presetDetails.append(settings);
+        }
+      }
+    }
+    changed();
+    refresh.onclick = () => afterApply(false);
+    async function submit(write) {
+      if (busy() || (write && !checked)) return;
+      mode.disabled = preview.disabled = apply.disabled = refresh.disabled = true;
+      for (const item of inputs.querySelectorAll("select")) item.disabled = true;
+      const body = !isProject ? {port: selectedPort, exception: false} : selection.value === "template"
+        ? {template_id: template.value, ...(target.value === "project" ? {} : {bridge: target.value})}
+        : {profile_id: selection.value};
+      busy(true);
+      note.textContent = write ? "Применяем и перечитываем порты…" : "Сверяем порты проекта…";
+      try {
+        const result = await call(url, write ? {...checked, preview: false} : {...body, preview: true}, AbortSignal.timeout(120000));
+        if (!panel.isConnected) return;
+        if (write) {
+          checked = null;
+          apply.hidden = true;
+          busy(false);
+          await afterApply(result);
+          return;
+        }
+        checked = {...body, token: result.token};
+        output.replaceChildren(projectPlan(result));
+        apply.hidden = !result.token;
+        note.textContent = "Предпросмотр завершён.";
+      } catch (error) {
+        checked = null;
+        apply.hidden = true;
+        output.replaceChildren();
+        note.textContent = error.message;
+        if (error.body?.report || error.body?.recovery) output.append(element("pre", "gp-scenario-report-code",
+          JSON.stringify({report: error.body.report, rollback_verified: error.body.rollback_verified,
+            rollback_errors: error.body.rollback_errors, recovery: error.body.recovery}, null, 2)));
+      } finally {
+        busy(false);
+        mode.disabled = preview.disabled = apply.disabled = refresh.disabled = false;
+        for (const item of inputs.querySelectorAll("select")) item.disabled = false;
+      }
+    }
+    preview.onclick = () => submit(false);
+    apply.onclick = () => submit(true);
+    panel.insertBefore(inputs, table);
+    panel.insertBefore(presetDetails, table);
+    panel.insertBefore(bar, table);
+    panel.insertBefore(note, table);
+    panel.insertBefore(output, table);
+  }
+
+  function etsEditor(settings, preset, rate, onChange) {
+    const panel = element("details", "gp-disclosure");
+    const fields = element("div", "gp-form-fields");
+    panel.append(element("summary", "", "Полосы ETS, классификация и HTB"), fields);
+    const numbers = (first, last) => Array.from({length: last - first + 1}, (_, i) => String(i + first));
+    const dimensions = element("div", "gp-inline-form");
+    const bands = element("div", "gp-form-fields");
+    const mapping = element("div", "gp-form-fields");
+    const htb = element("div", "gp-inline-form");
+    fields.append(dimensions, bands, element("h4", "", "Классификация на выходе"), mapping,
+      element("h4", "", "HTB"), htb);
+
+    function setDimensions(count, strict) {
+      const oldStrict = settings.strict_bands;
+      const oldQuanta = settings.ets_quanta_bytes;
+      settings.strict_bands = strict;
+      settings.ets_quanta_bytes = Array.from({length: count - strict}, (_, i) =>
+        oldQuanta[i + strict - oldStrict] ?? oldQuanta.at(-1) ?? preset?.ets_quanta_bytes?.at(-1) ?? null);
+      while (settings.queue_limits.length < count) settings.queue_limits.push({...settings.queue_limits.at(-1)});
+      settings.queue_limits.length = count;
+      renderBands();
+      onChange();
+    }
+    field(dimensions, "Количество полос", String(settings.queue_limits.length), value => {
+      const count = Number(value);
+      const strict = Math.min(settings.strict_bands, count);
+      strictControl.replaceChildren(...numbers(0, count).map(n => new Option(n, n)));
+      strictControl.value = String(strict);
+      setDimensions(count, strict);
+    }, numbers(1, 16));
+    const strictControl = field(dimensions, "Строгих полос с номера 0", String(settings.strict_bands),
+      value => setDimensions(settings.queue_limits.length, Number(value)), numbers(0, settings.queue_limits.length));
+    function integer(parent, label, value, change, min, max, required) {
+      const input = field(parent, label, value, change, "number");
+      Object.assign(input, {min, max, step: 1, required});
+      return input;
+    }
+    const classInputs = [];
+    const grid = element("div", "gp-pcp-grid");
+    mapping.append(grid);
+    function renderMap() {
+      grid.replaceChildren();
+      settings.pcp_to_queue.forEach((value, pcp) => {
+        const label = element("label", "gp-field");
+        if (pcp === 0 || pcp === 4) label.dataset.traffic = pcp === 4 ? "goose" : "background";
+        const role = pcp === 4 ? " · GOOSE" : pcp === 0 ? " · фон" : "";
+        const select = element("select");
+        select.replaceChildren(...settings.queue_limits.map((_, i) => new Option("Q" + i, String(i))));
+        select.value = String(value);
+        select.required = true;
+        select.onchange = () => { settings.pcp_to_queue[pcp] = Number(select.value); onChange(); };
+        label.append(element("span", "", "PCP " + pcp + role), select);
+        grid.append(label);
+      });
+    }
+    function validateMap() {
+      const count = settings.queue_limits.length;
+      for (const input of classInputs) input.max = count - 1;
+    }
+    for (const [key, label, empty] of [
+      ["default_queue", "Полоса по умолчанию", ""],
+      ["untagged_goose_queue", "Полоса для нетегированного GOOSE", "По умолчанию"],
+      ["tagged_goose_queue", "Полоса для тегированного GOOSE", "По PCP"],
+    ]) {
+      const input = integer(mapping, label, settings[key], value => {
+        settings[key] = value;
+        onChange();
+      }, 0, settings.queue_limits.length - 1, !empty);
+      input.placeholder = empty;
+      classInputs.push(input);
+    }
+    for (const [key, label] of [["burst_bytes", "Burst, байт"], ["cburst_bytes", "Cburst, байт"],
+      ["quantum_bytes", "Quantum, байт"]]) {
+      const input = integer(htb, label, settings.htb[key], value => {
+        if (value === null) delete settings.htb[key];
+        else settings.htb[key] = value;
+        onChange();
+      }, 1, 4294967295, false);
+      input.placeholder = "Авто";
+    }
+    function renderBands() {
+      bands.replaceChildren();
+      settings.queue_limits.forEach((queue, band) => {
+        const row = element("div", "gp-inline-form gp-ets-band");
+        const strict = band < settings.strict_bands;
+        row.setAttribute("role", "group");
+        row.setAttribute("aria-label", `Полоса ${band}`);
+        row.append(element("strong", "", `Полоса ${band} · ${strict ? "строгая" : "DRR"}`));
+        const limit = integer(row, "Лимит", queue.limit, value => { queue.limit = value; onChange(); },
+          1, 4294967295, true);
+        field(row, "Единица", queue.unit === "packets" ? "пакеты" : "байты", value => {
+          queue.unit = value === "пакеты" ? "packets" : "bytes";
+          // A FIFO byte limit and a packet count are not interchangeable for mixed frame lengths.
+          queue.limit = null;
+          limit.value = "";
+          limit.placeholder = queue.unit === "packets" ? "Введите число пакетов" : "Введите число байт";
+          limit.focus();
+          onChange();
+        }, ["байты", "пакеты"]);
+        if (!strict) {
+          const index = band - settings.strict_bands;
+          const quantum = integer(row, "Квант DRR, байт", settings.ets_quanta_bytes[index], value => {
+            settings.ets_quanta_bytes[index] = value;
+            onChange();
+          }, 1, 4294967295, true);
+          quantum.title = "Современные ядра Linux ограничивают применяемый квант диапазоном 256–1048576 байт.";
+        }
+        bands.append(row);
+      });
+      renderMap();
+      validateMap();
+    }
+    const timing = element("p", "gp-qos-timing");
+    const weights = element("p", "gp-muted");
+    htb.after(timing);
+    bands.after(weights);
+    panel.refreshHints = () => {
+      const mbps = rate();
+      const ms = bytes => Number.isFinite(bytes) && bytes > 0 && mbps > 0
+        ? (bytes * 8 / (mbps * 1000)).toLocaleString("ru-RU", {maximumFractionDigits: 4}) + " мс" : "—";
+      const buffers = settings.queue_limits.map((q, i) => `Q${i} ${q.unit === "bytes" ? ms(q.limit) : "зависит от длины кадра"}`);
+      timing.textContent = `T_burst ${ms(settings.htb.burst_bytes)} · T_cburst ${ms(settings.htb.cburst_bytes)} · ` +
+        `T_buf ${buffers.join(", ")} · T_ser (1500 + 24 Б L1) ${ms(1524)}`;
+      const quant = settings.ets_quanta_bytes;
+      const gcd = (a, b) => b ? gcd(b, a % b) : a;
+      weights.textContent = quant.length && quant.every(v => Number.isInteger(v) && v > 0)
+        ? "Веса DRR · " + quant.map(v => v / quant.reduce(gcd)).join(":") : "";
+    };
+    renderBands();
+    panel.refreshHints();
+    return panel;
   }
 
   function ovsPortTitle(name, port) {
+    if (kernelStand?.ports?.[name]) {
+      const {label,system} = window.GooseTopology.port(kernelStand,name,kernelMatrix);
+      return label + " (" + system + ")";
+    }
     return port?.label && port.label !== name ? `${port.label} (${name})` : name;
   }
 
@@ -3601,6 +4440,7 @@
     if (!response.ok) {
       const error = new Error(result.error || ("HTTP " + response.status));
       error.status = response.status;
+      error.body = result;
       error.canActivate = result.can_activate === true;
       throw error;
     }
@@ -3608,6 +4448,12 @@
   }
 
   function closeInspector() {
+    if (kernelDock) {
+      observedMap?.querySelector(`g.gp-kernel-link[data-kernel-port="${CSS.escape(kernelDock.port)}"]`)?.setAttribute("aria-pressed","false");
+      kernelDock.panel.remove();
+      kernelDock = undefined;
+    }
+    if (nodeDock) { nodeDock.dispose(); nodeDock.panel.remove(); nodeDock = undefined; }
     if (!inspector) return;
     clearTimeout(inspector.timer);
     inspector.panel.remove();
@@ -3658,6 +4504,19 @@
   }
 
   function inspectElement(project, kind, id, configure = false) {
+    if (kind === "node" && window.GooseStand) {
+      const enter = () => requestWorkspacePage(workspaceUrl("stand", {labObject:id}));
+      if (configure) { enter(); return; }
+      if (nodeDock?.id === id) return;
+      closeInspector();
+      const dock = element("aside","gs-dock","Чтение узла…");
+      dock.setAttribute("aria-label","Осмотр узла");
+      document.body.append(dock);
+      nodeDock = {...window.GooseStand.dock(dock,project,id,(path,data,signal) => call(endpoint+path,data,signal),
+        enter,closeInspector), panel:dock, id};
+      return;
+    }
+    if (nodeDock || kernelDock) closeInspector();
     if (inspector && (inspector.id !== id || inspector.kind !== kind)) {
       if (inspector.hasEdits?.() && !window.confirm("Перейти к другому элементу и закрыть несохранённый черновик?")) return;
       closeInspector();
@@ -3858,6 +4717,8 @@
     reviewPanel.setAttribute("aria-label", "Предварительный просмотр конфигурации");
     reviewPanel.hidden = true;
     const qosEditor = element("section", "gp-property-form gp-form-fields");
+    const projectQos = element("section", "gp-property-form gp-form-fields gp-project-qos");
+    projectQos.hidden = true;
     const templateEditor = element("details", "gp-ovs-template gp-disclosure gp-property-form");
     const templateFields = element("div", "gp-form-fields");
     const templateMessage = element("p", "gp-result");
@@ -3925,6 +4786,8 @@
     let editor = "publisher";
     let qosRequest = 0;
     let qosSnapshot, qosReadAt, renderPortQos, selectOvsPort, qosBusy = false;
+    let matrix, projectReceipt, scope = "Профиль проекта (все рабочие выходы)";
+    const projectQosUrl = endpoint + "/panel/" + project + "/project-qos";
     const qosDrafts = new Map();
     state.hasEdits = () => state.dirty || qosDrafts.size > 0;
     templateEditor.ontoggle = () => {
@@ -3940,7 +4803,8 @@
       templateMessage.textContent = "Сохраняем…";
       try {
         const result = await call(panelUrl + "/switch-template", {name: templateName.value}, AbortSignal.timeout(12000));
-        templateMessage.textContent = `Сохранено · ${result.name} · портов ${result.count}. Доступно в «+ OVS».`;
+        templateMessage.textContent = `Сохранено · ${result.name} · портов ${result.count}.`;
+        if (matrix) await showQos(true);
       } catch (error) {
         templateMessage.textContent = error.message;
       } finally {
@@ -3974,21 +4838,55 @@
 
     async function showQos(refresh = false) {
       const request = ++qosRequest;
-      const title = element("h4", "", "Выходной QoS");
+      const title = element("h4", "", "Заданный профиль OVS/tc");
       const port = state.ovsPort;
       if (!port) return;
       const url = panelUrl + "/qos";
-      if (refresh || !qosSnapshot) qosEditor.replaceChildren(title, element("p", "gp-muted", "Читаю очереди…"));
+      if (refresh || !qosSnapshot) {
+        qosEditor.replaceChildren(title, element("p", "gp-muted", "Читаю очереди…"));
+        if (matrix) projectQos.replaceChildren(element("p", "gp-muted", "Читаю рабочие выходы проекта…"));
+      }
       try {
         if (refresh || !qosSnapshot) {
-          const snapshot = await call(url, undefined, AbortSignal.timeout(10000));
+          const [snapshot, projectMatrix] = await Promise.all([
+            call(url, undefined, AbortSignal.timeout(30000)),
+            call(projectQosUrl, undefined, AbortSignal.timeout(60000)).catch(error => {
+              if (error.status === 404) return null;
+              throw error;
+            }),
+          ]);
           if (!panelOpen() || qosRequest !== request) return;
           qosSnapshot = snapshot;
+          matrix = projectMatrix;
           qosReadAt = new Date();
         }
         const model = qosSnapshot;
         const configs = model.port_configs ?? (model.config.port ? {[model.config.port]: model.config} : {});
         renderPortQos?.(configs);
+        projectQos.hidden = !matrix;
+        if (matrix) drawProjectQos(projectQos, matrix, state.model.bridge, port, projectQosUrl, scope, next => {
+          if (qosBusy) return;
+          scope = next;
+          showQos();
+        }, receipt => {
+          if (receipt?.applied) { qosDrafts.clear(); projectReceipt = receipt; }
+          return showQos(true);
+        },
+          value => { if (typeof value === "boolean") qosBusy = value; return qosBusy; });
+        if (matrix && projectReceipt) {
+          const completed = projectReceipt.preflight?.passed ? "Preflight пройден." : "Preflight запрещает измерения.";
+          projectQos.prepend(element("p", "gp-result", "Настройки применены. " + completed));
+        }
+        qosEditor.hidden = Boolean(matrix && scope === "Профиль проекта (все рабочие выходы)");
+        if (qosEditor.hidden) {
+          projectQos.prepend(modelPassport(configs[port], model.profiles));
+          return;
+        }
+        const matrixPort = matrix?.ports.find(item => item.port === port);
+        if (matrix && !matrixPort) {
+          qosEditor.replaceChildren(title, element("p", "gp-muted", "Этот порт не входит в рабочие выходы проекта."));
+          return;
+        }
         const firstActive = Object.keys(configs)[0];
         if (!state.ovsPortChosen && firstActive && firstActive !== port) {
           state.ovsPortChosen = true;
@@ -3996,51 +4894,36 @@
           if (state.ovsPort !== port) return;
         }
         const applied = configs[port];
-        const tcPriorityLabel = "Linux ETS · приоритет GOOSE";
-        const tcSharedLabel = "Linux ETS · равноправные очереди";
+        const backendPreset = (matrix?.profiles.find(item => item.id === matrix.profile_id) ||
+          model.nps_presets?.[0])?.config;
+        const tcLabel = "Linux HTB / ETS";
+        const tcPriorityLabel = "Linux ETS · строгий приоритет полосы 0";
+        const tcSharedLabel = "Linux ETS · четыре полосы DRR";
         const appliedTc = applied?.backend === "tc-ets";
         const statsForPort = model.port_status?.[port] ?? (applied && model.config.port === port ? model : null);
-        const appliedMode = appliedTc ? (applied.priority_goose ? tcPriorityLabel : tcSharedLabel)
+        const ets = etsSettings(appliedTc ? applied : null, statsForPort, backendPreset);
+        const advanced = model.tc_ets_schema >= 2 && Boolean(ets);
+        const appliedMode = appliedTc ? (advanced ? tcLabel : applied.priority_goose ? tcPriorityLabel : tcSharedLabel)
           : applied ? (applied.goose_min_kbps ? "Отдельная очередь GOOSE" : "Общая очередь") : "Выключен";
         const permitted = model.ports.includes(port);
-        const cisco = model.profiles?.[0];
-        const labLabel = "Лабораторный OVS";
-        const ciscoLabel = cisco ? `${cisco.model} · ${cisco.firmware}` : "";
-        const initialValues = {mode: appliedMode, limit: applied?.limit_kbps ?? null,
-          guarantee: applied?.goose_min_kbps || null, profile: applied?.profile_id ? ciscoLabel : labLabel,
-          medium: applied?.media === "sfp" ? "SFP" : "Медь RJ45",
-          speed: String(applied?.speed_mbps ?? 100), buffer: applied?.queue_limit_bytes ?? null};
-        const values = qosDrafts.get(port) || {...initialValues};
+        const initialValues = {mode: appliedMode, limit: applied ? applied.limit_kbps / 1000 : backendPreset?.limit_kbps / 1000 || null,
+          guarantee: applied?.goose_min_kbps ? applied.goose_min_kbps / 1000 : null, buffer: applied?.queue_limit_bytes ?? null,
+          offload: appliedTc ? applied.offload_profile || null : backendPreset?.offload_profile || null, ets};
+        const values = qosDrafts.get(port) || structuredClone(initialValues);
         const output = element("p", "gp-muted", applied
-          ? `${appliedTc && !statsForPort?.verified ? "Требуется сверка" : "Применено"} · ${appliedTc ? appliedMode : initialValues.profile} · ${applied.limit_kbps} кбит/с${applied.goose_min_kbps
-            ? ` · гарантия GOOSE ${applied.goose_min_kbps} кбит/с` : ""}`
+          ? `${appliedTc ? (statsForPort?.verified ? "Подтверждено ядром" : "Требуется сверка с ядром") : "Сохранено"} · ${egressLabel(applied)}`
           : "Выходной лимит выключен.");
         const inputs = element("div", "gp-form-fields");
-        const profileEditor = element("details", "gp-disclosure");
-        const profileFields = element("div", "gp-form-fields");
-        profileEditor.append(element("summary", "", "Профиль и тип порта"), profileFields);
-        const profile = field(profileFields, "Профиль выхода", values.profile, value => {
-          values.profile = value;
-          update();
-        }, cisco ? [labLabel, ciscoLabel] : [labLabel]);
-        const medium = field(profileFields, "Тип порта Cisco", values.medium, value => {
-          values.medium = value;
-          update();
-        }, ["Медь RJ45", "SFP"]);
-        const speed = field(profileFields, "Расчётная скорость порта Cisco, Мбит/с", values.speed, value => {
-          values.speed = value;
-          update();
-        }, ["10", "100", "1000"]);
         const mode = field(inputs, "Режим очереди", values.mode, value => {
           values.mode = value;
           update();
-        }, ["Выключен", ...(applied && !appliedTc ? ["Общая очередь", "Отдельная очередь GOOSE"] : []),
-          ...(model.tc_ets_supported ? [tcSharedLabel, tcPriorityLabel] : [])]);
-        const limit = field(inputs, "Выход из OVS, кбит/с", values.limit, value => {
+        }, [...(matrix ? [] : ["Выключен"]), ...(applied && !appliedTc ? ["Общая очередь", "Отдельная очередь GOOSE"] : []),
+          ...(model.tc_ets_supported || appliedTc ? (advanced ? [tcLabel] : [tcSharedLabel, tcPriorityLabel]) : [])]);
+        const limit = field(inputs, "Выход из OVS, Мбит/с", values.limit, value => {
           values.limit = value;
           update();
         }, "number");
-        const guarantee = field(inputs, "Гарантия GOOSE, кбит/с", values.guarantee, value => {
+        const guarantee = field(inputs, "Гарантия GOOSE, Мбит/с", values.guarantee, value => {
           values.guarantee = value;
           update();
         }, "number");
@@ -4048,16 +4931,24 @@
           values.buffer = value;
           update();
         }, "number");
-        buffer.placeholder = "16384 · настройка стенда";
+        buffer.placeholder = "Значение драйвера";
         buffer.step = 1;
         buffer.min = 2048;
         buffer.max = 16777216;
-        for (const input of [limit, guarantee]) { input.step = 1; input.required = true; }
+        for (const input of [limit, guarantee]) { input.step = 0.001; input.required = true; }
+        const measurement = "Измерительный · rxvlan/txvlan/gro/tso/gso = off, priority-tags = always";
+        const vlanMode = "Базовый · управление RX/TX VLAN";
+        const offload = field(inputs, "Режим offload", values.offload === "measurement" ? measurement : vlanMode, value => {
+          values.offload = value === measurement ? "measurement" : null;
+          update();
+        }, [measurement, vlanMode]);
+        const tuning = advanced ? etsEditor(values.ets, backendPreset, () => values.limit, () => update()) : null;
+        if (tuning) inputs.append(tuning);
         const note = element("p", "gp-muted");
         const message = element("p", "gp-result", model.blocked ?? model.issues.join(" "));
         message.setAttribute("role", "status");
         const review = element("div", "gp-form-fields");
-        const preview = element("button", "gp-secondary", "Просмотреть QoS");
+        const preview = element("button", "gp-secondary", "Проверить и показать изменения");
         const apply = element("button", "gp-primary", "Применить QoS");
         const reload = element("button", "gp-secondary", "Обновить счётчики");
         const bar = element("div", "gp-editor-tabs");
@@ -4065,38 +4956,38 @@
         let checked;
         const off = () => values.mode === "Выключен";
         const separate = () => values.mode === "Отдельная очередь GOOSE";
-        const useTc = () => values.mode === tcPriorityLabel || values.mode === tcSharedLabel;
+        const useTc = () => [tcLabel, tcPriorityLabel, tcSharedLabel].includes(values.mode);
         const tcRequest = () => useTc() || (off() && appliedTc);
-        const ciscoSelected = () => cisco && values.profile === ciscoLabel;
-        const portMedia = () => values.medium === "SFP" ? "sfp" : "copper";
         const dirty = () => values.mode !== appliedMode || (appliedTc && !statsForPort?.verified) || (!off() && (
-          values.limit !== initialValues.limit || values.profile !== initialValues.profile ||
-          (ciscoSelected() && (values.speed !== initialValues.speed || values.medium !== initialValues.medium)) ||
+          values.limit !== initialValues.limit ||
           (separate() && values.guarantee !== initialValues.guarantee) ||
-          (useTc() && values.buffer !== initialValues.buffer)));
+          (useTc() && (values.offload !== initialValues.offload ||
+            (advanced ? !matchingConfig(values.ets, initialValues.ets) : values.buffer !== initialValues.buffer)))));
         function update(save = true) {
           if (save) {
             checked = undefined;
             review.replaceChildren();
             message.textContent = "";
           }
-          const speeds = cisco?.ports[portMedia()]?.map(String);
-          if (ciscoSelected() && !speeds.includes(values.speed)) values.speed = speeds[0];
-          speed.value = values.speed;
-          for (const option of speed.options) option.disabled = Boolean(speeds && !speeds.includes(option.value));
-          medium.parentElement.hidden = speed.parentElement.hidden = !ciscoSelected() || off();
           limit.parentElement.hidden = off();
           guarantee.parentElement.hidden = !separate();
-          buffer.parentElement.hidden = !useTc();
+          buffer.parentElement.hidden = advanced || !useTc();
           const disabled = (tcRequest() ? !model.tc_ets_supported : Boolean(model.blocked)) || !permitted || qosBusy;
-          profile.disabled = mode.disabled = medium.disabled = speed.disabled = limit.disabled = guarantee.disabled = disabled;
+          limit.disabled = guarantee.disabled = disabled;
           mode.disabled = !permitted || qosBusy || (Boolean(model.blocked) && !model.tc_ets_supported);
+          offload.parentElement.hidden = !advanced || !useTc();
+          offload.disabled = disabled;
+          limit.title = Number.isFinite(values.limit) ? Math.round(values.limit * 1000000) + " бит/с" : "";
           buffer.disabled = disabled;
-          limit.min = ciscoSelected() ? cisco.min_rate_kbps : 2;
-          limit.max = ciscoSelected() ? Number(values.speed) * 1000 : 10000000;
-          guarantee.min = ciscoSelected() ? cisco.min_rate_kbps : 1;
+          if (tuning) {
+            tuning.hidden = !useTc();
+            tuning.refreshHints();
+            for (const input of tuning.querySelectorAll("input, select")) input.disabled = disabled;
+          }
+          limit.min = advanced && useTc() ? 0.001 : 0.002;
+          limit.max = 10000;
+          guarantee.min = 0.001;
           guarantee.max = Math.max(0, values.limit - guarantee.min);
-          if (values.limit !== null && separate() && ciscoSelected()) limit.min = 2 * cisco.min_rate_kbps;
           apply.hidden = !checked;
           apply.disabled = disabled || !checked;
           preview.disabled = disabled || !dirty();
@@ -4106,39 +4997,66 @@
             else qosDrafts.delete(port);
           }
           note.textContent = !permitted ? "Этот порт недоступен для выходного QoS." : off() ? ""
-            : useTc() ? "Четыре очереди Linux ETS. Настройка приоритета определяет порядок обслуживания очереди GOOSE."
-            : ciscoSelected() ? "IOS shape average и bandwidth. HTB воспроизводит лимит и выделение полосы. Арбитраж Cisco CBWFQ требует отдельной проверки."
+            : useTc() && !advanced ? "Базовый профиль сервера содержит четыре полосы. Карта PCP и параметры ядра доступны в сведениях порта."
               : separate() ? "Гарантия выделяет полосу GOOSE при конкуренции за выход." : "";
         }
         update(false);
         reload.onclick = () => showQos(true);
         preview.onclick = async () => {
           if (qosBusy || (!off() && !limit.reportValidity()) || (separate() && !guarantee.reportValidity())
-              || (useTc() && !buffer.reportValidity())) return;
-          const config = tcRequest() ? {backend: "tc-ets", port, limit_kbps: off() ? 0 : values.limit,
-            priority_goose: values.mode === tcPriorityLabel} : {port: off() ? null : port, limit_kbps: off() ? 0 : values.limit,
-            goose_min_kbps: separate() ? values.guarantee : 0};
-          if (useTc() && values.buffer !== null && values.buffer !== initialValues.buffer)
+              || (useTc() && !advanced && !buffer.reportValidity())) return;
+          if (useTc() && tuning) {
+            const invalid = Array.from(tuning.querySelectorAll("input, select")).find(input => !input.checkValidity());
+            if (invalid) { tuning.open = true; invalid.reportValidity(); return; }
+          }
+          const config = tcRequest() ? {backend: "tc-ets", port, limit_kbps: off() ? 0 : Math.round(values.limit * 1000),
+            priority_goose: useTc() && (advanced ? values.ets.strict_bands > 0 : values.mode === tcPriorityLabel)}
+            : {port: off() ? null : port, limit_kbps: off() ? 0 : Math.round(values.limit * 1000),
+            goose_min_kbps: separate() ? Math.round(values.guarantee * 1000) : 0};
+          if (useTc() && advanced) {
+            const structure = appliedTc && matchingConfig(values.ets, initialValues.ets) ? applied : values.ets;
+            for (const key of ["queue_limit_bytes", "queue_limits", "ets_quanta_bytes", "strict_bands", "pcp_to_queue",
+              "default_queue", "untagged_goose_queue", "tagged_goose_queue", "htb"]) {
+              if (structure[key] !== undefined) config[key] = structuredClone(structure[key]);
+            }
+            if (config.htb && !Object.keys(config.htb).length) delete config.htb;
+            config.offload_profile = values.offload;
+          } else if (useTc() && values.buffer !== null && values.buffer !== initialValues.buffer) {
             config.queue_limit_bytes = values.buffer;
-          if (!off() && ciscoSelected()) Object.assign(config, {profile_id: cisco.id, media: portMedia(),
-            speed_mbps: Number(values.speed)});
-          const payload = {revision: model.revision, port, config};
+          }
+          if (!off() && appliedTc === useTc())
+            for (const key of ["profile_id", "media", "speed_mbps"]) if (applied?.[key] != null) config[key] = applied[key];
+          const payload = matrix ? {port, config, exception: true} : {revision: model.revision, port, config};
           qosBusy = true;
           update(false);
           message.textContent = "Проверяем настройки…";
           try {
-            const result = await call(url, {...payload, preview: true}, AbortSignal.timeout(10000));
+            const result = await call(matrix ? projectQosUrl : url, {...payload, preview: true}, AbortSignal.timeout(60000));
             if (!panelOpen() || qosRequest !== request) return;
             checked = payload;
-            if (result.backend === "tc-ets") {
+            if (matrix) {
+              checked = result.token ? {...payload, preview: false, token: result.token} : undefined;
+              review.replaceChildren(projectPlan(result));
+            } else if (result.backend === "tc-ets") {
+              checked.state_revision = result.state_revision;
               const captions = {detach_ovsdb_qos: "Отвязать прежний OVSDB QoS", update_port_profile: "Сохранить профиль порта",
-                reconcile_tc: "Применить дерево HTB / ETS / bfifo", remove_tc: "Снять дерево очередей",
+                reconcile_tc: "Применить дерево HTB / ETS / FIFO", remove_tc: "Снять дерево очередей",
                 configure_vlan_offload: "Изменить VLAN offload", remove_legacy_goose_classifier: "Снять прежнее правило GOOSE"};
               const diff = element("ul", "gp-plan-diff");
-              for (const change of result.diff) diff.append(element("li", "", captions[change.operation] ?? change.operation));
+              for (const change of result.diff) {
+                const item = element("li", "", captions[change.operation] ?? change.operation);
+                if (change.fields?.length) item.append(document.createTextNode(" · " + change.fields.join(", ")));
+                diff.append(item);
+              }
               review.replaceChildren(element("p", "gp-muted", result.diff.length
-                ? `${port} · Linux ETS${result.desired ? ` · ${result.desired.limit_kbps} кбит/с` : ""}` : "Изменений нет."),
+                ? (result.desired ? egressLabel(result.desired) : `Снять выходной QoS на ${port}`) : "Изменений нет."),
                 diff);
+              if (result.diff.length) {
+                const compared = element("details", "gp-disclosure");
+                compared.append(element("summary", "", "Профиль до и после применения"),
+                  element("pre", "gp-scenario-report-code", JSON.stringify({до: result.before, после: result.desired}, null, 2)));
+                review.append(compared);
+              } else checked = undefined;
             } else review.replaceChildren(element("p", "gp-muted", result.ovs
               ? `Будет применено на ${port} · ${result.ovs.type} · ${result.ovs.max_rate_bps} бит/с · очереди ${Object.keys(result.ovs.queues).join(", ")}${result.ovs.ethertype ? " · GOOSE " + result.ovs.ethertype : ""}`
               : `Выходной QoS будет выключен на ${port}.`));
@@ -4159,7 +5077,7 @@
           update(false);
           message.textContent = "Применяем QoS…";
           try {
-            await call(url, checked, AbortSignal.timeout(30000));
+            await call(matrix ? projectQosUrl : url, checked, AbortSignal.timeout(120000));
             qosDrafts.delete(port);
             qosBusy = false;
             if (panelOpen()) await showQos(true);
@@ -4172,11 +5090,14 @@
             else update(false);
           }
         };
-        qosEditor.replaceChildren(title, output, inputs, profileEditor, bar, note, review, message);
-        if (statsForPort?.queues.length) {
-          const goose = statsForPort.queues.find(queue => queue.class === "goose");
+        qosEditor.replaceChildren(modelPassport(applied, model.profiles), title, output);
+        if (matrixPort?.exception) qosEditor.append(element("small", "gp-qos-exception", "Отличается от профиля проекта"));
+        qosEditor.append(inputs, bar, note, review, message);
+        if (appliedTc && statsForPort) qosEditor.append(etsReadback(statsForPort));
+        if (statsForPort?.queues?.length) {
+          const goose = !appliedTc && statsForPort.queues.find(queue => queue.class === "goose");
           const classifier = appliedTc
-            ? (statsForPort.verified ? "Правила классификации подтверждены. VLAN offload RX и TX отключён."
+            ? (statsForPort.verified ? "Счётчики включают все кадры, направленные в каждую полосу."
               : "Конфигурация ядра расходится с профилем. Проверьте план применения.")
             : model.classifier && goose
             ? `Применённый классификатор 0x88b8 направляет GOOSE в очередь ${goose.id} на этом выходе.`
@@ -4193,11 +5114,12 @@
           const body = stats.createTBody();
           for (const queue of statsForPort.queues) {
             const row = body.insertRow();
-            for (const value of [queueLabel(queue, appliedTc), queue.packets, queue.bytes, appliedTc ? queue.drops : queue.errors])
+            for (const value of [queueLabel(queue, applied, statsForPort), queue.packets, queue.bytes,
+              appliedTc ? queue.drops : queue.errors])
               row.insertCell().textContent = value ?? "—";
           }
           counters.append(stats, element("p", "gp-muted", `Накоплено · снимок в ${qosReadAt.toLocaleTimeString("ru-RU")}`));
-          const root = statsForPort.linux_qdisc?.find(row => row.root);
+          const root = (statsForPort.kernel?.qdiscs ?? statsForPort.linux_qdisc)?.find(row => row.root);
           if (root && root.drops != null) counters.append(element("p", "gp-muted",
             `Linux ${root.kind} · отброшено на выходе: ${root.drops} · превышений лимита: ${root.overlimits ?? "—"}`));
           if (model.classifier_rules?.length) {
@@ -4210,6 +5132,9 @@
         }
       } catch (error) {
         if (!panelOpen() || qosRequest !== request) return;
+        projectQos.replaceChildren();
+        projectQos.hidden = true;
+        qosEditor.hidden = false;
         qosEditor.replaceChildren(title, element("p", "gp-result", error.message));
         const retry = element("button", "gp-secondary", "Повторить");
         retry.onclick = () => showQos(true);
@@ -4395,8 +5320,8 @@
       dataset = data;
       datasetValues.replaceChildren();
       for (const [index, item] of data.fields.entries()) {
-        field(datasetValues, item.name + " · " + item.type, data.values[index],
-          value => { data.values[index] = value; }, item.type === "BOOLEAN" ? "checkbox" : "number");
+        formatHint(field(datasetValues, item.name + " · " + item.type, data.values[index],
+          value => { data.values[index] = value; }, datasetInput(item.type)), item.type);
       }
     }
 
@@ -4465,7 +5390,7 @@
         code.value = JSON.stringify(config, null, 2);
         code.oninput();
       }, endpoint + "/panel/" + project + "/streams", changeOvsPort, panelUrl + "/generate-publications", {
-        port: state.ovsPort, qosEditor, currentPort: () => state.ovsPort,
+        port: state.ovsPort, qosEditor, projectQos, currentPort: () => state.ovsPort,
         choosePort() { state.ovsPortChosen = true; }, portSelector(select) { selectOvsPort = select; },
         selectPort(name) {
           state.ovsPort = name;
@@ -4479,10 +5404,9 @@
       if (!draft.hidden) refreshStreams?.();
     };
     let ovsBusy = false;
-    async function changeOvsPort(name, action, changes = {}) {
+    async function changeOvsPort(name, action) {
       if (ovsBusy) return;
-      const renaming = action === "rename";
-      if (state.dirty && !renaming) {
+      if (state.dirty) {
         message.textContent = "Примените изменения OVS или перечитайте мост перед изменением состава портов.";
         return;
       }
@@ -4493,29 +5417,25 @@
       form.inert = true;
       applyOvs.disabled = refreshOvs.disabled = format.disabled = check.disabled = true;
       message.className = "gp-result";
-      message.textContent = removing ? "Удаление TAP из OVS…" : renaming ? "Сохранение имени порта…" : "Добавление TAP в OVS…";
+      message.textContent = removing ? "Удаление TAP из OVS…" : "Добавление TAP в OVS…";
       try {
-        const route = {add: "/ovs-port", remove: "/ovs-port-remove", rename: "/ovs-port-rename"}[action];
-        const result = await call(state.url + route, {name, ...changes}, AbortSignal.timeout(65000));
+        const route = removing ? "/ovs-port-remove" : "/ovs-port";
+        const result = await call(state.url + route, {name}, AbortSignal.timeout(65000));
         if (!panelOpen()) return;
         topologyGeneration++;
         state.model.port_inventory = result.port_inventory;
-        if (!renaming) {
-          state.ovsRevision = result.ovs_revision;
-          state.model.initial = result.initial;
-          code.value = JSON.stringify(result.initial, null, 2);
-        }
+        state.ovsRevision = result.ovs_revision;
+        state.model.initial = result.initial;
+        code.value = JSON.stringify(result.initial, null, 2);
         if (action === "add") {
           state.ovsPort = result.name;
           state.ovsPortChosen = true;
         }
-        if (!renaming) {
-          qosSnapshot = undefined;
-          if (removing) qosDrafts.delete(name);
-        }
+        qosSnapshot = undefined;
+        if (removing) qosDrafts.delete(name);
         showForm();
         message.className = "gp-result gp-ok";
-        message.textContent = renaming ? `Имя порта сохранено: ${changes.label.trim()}.` : removing ? `Порт ${result.name} удалён.` :
+        message.textContent = removing ? `Порт ${result.name} удалён.` :
           `Порт ${result.name} добавлен. При создании линии выберите его у OVS на схеме.`;
       } catch (error) {
         message.className = "gp-result gp-error";
@@ -4528,7 +5448,8 @@
     }
     function showOvsReview(result, request) {
       const text = value => Array.isArray(value) ? value.join(", ") || "—" : value ?? "—";
-      const labels = {mode: "Режим VLAN", tag: "VID", trunks: "Trunk VID", rate: "Входной лимит, кбит/с", burst: "Burst, кбит"};
+      const labels = {mode: "Режим VLAN", tag: "VID", trunks: "Trunk VID", priority_tags: "Priority tags на выходе",
+        rate: "Входной лимит, кбит/с", burst: "Burst, кбит"};
       reviewPanel.append(element("h3", "", "Изменения OVS"));
       const before = result.initial;
       const after = result.desired;
@@ -4675,8 +5596,11 @@
           state.timer = setTimeout(update, 1500);
           return;
         }
-        heading.textContent = data.title;
+        const alias = data.kind === "link" && kernelStand?.ports?.[data.tap]
+          ? window.GooseTopology.port(kernelStand,data.tap,kernelMatrix) : null;
+        heading.textContent = alias?.label || data.title;
         eyebrow.textContent = {device: "GOOSE-устройство", ovs: "Коммутатор · " + data.bridge, link: "Связь GNS3"}[data.kind];
+        if (alias) eyebrow.textContent += " · " + alias.system;
         if (!state.model) {
           code.value = JSON.stringify(data.kind === "ovs" ? data.initial : data.draft.config, null, 2);
           state.revision = data.draft.revision;
@@ -4730,25 +5654,21 @@
   }
 
   document.addEventListener("dblclick", event => {
-    const project = window.location.pathname.match(projectPattern);
+    const project = ovsProject();
     const target = event.target instanceof Element && event.target.closest("svg g.node[node_id], svg g.link[link_id]");
     if (!project || !target) return;
     const node = target.getAttribute("node_id");
-    if (node && target.textContent.trim().startsWith("goose-monitor")) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    inspectElement(project[1], node ? "node" : "link", node || target.getAttribute("link_id"), Boolean(node));
+    inspectElement(project[1], node ? "node" : "link", node || target.getAttribute("link_id"));
   }, true);
 
   document.addEventListener("click", event => {
     if (event.defaultPrevented || event.button !== 0 || document.querySelector(activeLinkTool)) return;
-    const project = window.location.pathname.match(projectPattern);
+    const project = ovsProject();
     const target = event.target.closest?.("svg#map g.node[node_id]");
     const id = target?.getAttribute("node_id");
-    const name = target?.textContent.trim();
-    if (project && id && (deviceStatuses[id] || configuredNodes.some(item => item.id === id && item.kind === "ovs")
-        || name === "OVS" || name?.startsWith("goose-device-")
-        || target.querySelector('image[href*="goose-plc.svg"]')))
+    if (project && id)
       inspectElement(project[1], "node", id);
     else if (project && event.target.closest?.("svg#map g.link[link_id]")) {
       const link = event.target.closest("svg#map g.link[link_id]");
@@ -4758,7 +5678,7 @@
 
   let lastWheelZoom = -Infinity;
   document.addEventListener("wheel", event => {
-    if (!observedMap?.isConnected || !event.ctrlKey || !event.deltaY ||
+    if (!ovsProject() || !observedMap?.isConnected || !event.ctrlKey || !event.deltaY ||
         !event.target.closest?.("svg#map, .gp-canvas-card")) return;
     const button = document.querySelector(event.deltaY < 0 ? 'button[mattooltip="Zoom in"]' : 'button[mattooltip="Zoom out"]');
     if (!button) return;
@@ -4771,7 +5691,7 @@
   }, {capture: true, passive: false});
   document.addEventListener("mousedown", event => {
     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        !projectPattern.test(window.location.pathname)) return;
+        !ovsProject()) return;
     const target = event.target;
     if (!(target instanceof Element) || !target.matches("svg#map, svg#map > rect")) return;
     if (document.documentElement.style.cursor === "crosshair" || document.querySelector(activeLinkTool)) return;

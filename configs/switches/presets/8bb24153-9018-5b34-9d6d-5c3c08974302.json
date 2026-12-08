@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "name": "02 Архив period-03 · 650 кбит/с",
+  "ports": [
+    {
+      "label": "УСО-1",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [], "priority_tags": "if-nonzero", "rate": 0, "burst": 0},
+      "qos": {
+        "backend": "tc-ets",
+        "limit_kbps": 650,
+        "queue_limit_bytes": 16384,
+        "priority_goose": true,
+        "pcp_to_queue": [
+          1,
+          1,
+          2,
+          2,
+          0,
+          0,
+          3,
+          3
+        ]
+      },
+      "qos_sources": {"buffer_source": "lab_assumption", "pcp_source": "lab_assumption"}
+    },
+    {
+      "label": "УСО-2",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [], "priority_tags": "if-nonzero", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "УСО-3",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [], "priority_tags": "if-nonzero", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "КЦ",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [], "priority_tags": "if-nonzero", "rate": 0, "burst": 0},
+      "qos": null
+    }
+  ],
+  "mirror": null
+}

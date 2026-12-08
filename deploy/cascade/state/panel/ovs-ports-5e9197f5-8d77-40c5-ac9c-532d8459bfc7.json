@@ -1,0 +1,14 @@
+{
+  "bridge": "br-s5e9197f58d",
+  "ports": {
+    "tap-bg-cascade": {
+      "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7"
+    },
+    "tap-s5e9197f500": {
+      "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7"
+    },
+    "tap-s5e9197f501": {
+      "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7"
+    }
+  }
+}

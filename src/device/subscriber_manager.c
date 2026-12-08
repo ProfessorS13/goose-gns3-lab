@@ -8,6 +8,11 @@
 #include <time.h>
 #include <math.h>
 #include <unistd.h>
+#include <errno.h>
+#include <linux/if_ether.h>
+#include <linux/sock_diag.h>
+#include <sys/socket.h>
+#include <asm/socket.h>
 static uint64_t rx_now(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
     return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;
@@ -39,17 +44,21 @@ static bool decode_dataset(const StreamConfig *c,MmsValue *values,SignalValue *o
                 double n=MmsValue_toDouble(v);if(!isfinite(n)||n < -3.4028234663852886e38||n>3.4028234663852886e38)return false;
                 out[i].real=(float)n;break;
             }
+            case SIGNAL_QUALITY:
+                if (type != MMS_BIT_STRING || MmsValue_getBitStringSize(v) != DEVICE_QUALITY_BITS) return false;
+                out[i].quality = (uint16_t)MmsValue_getBitStringAsInteger(v);
+                break;
+            case SIGNAL_UTC_TIME:
+                if (type != MMS_UTC_TIME) return false;
+                memcpy(out[i].utc_time, MmsValue_getUtcTimeBuffer(v), sizeof(out[i].utc_time));
+                break;
         }
     }return true;
 }
 static bool same_dataset(const StreamConfig *config, const SignalValue *first, const SignalValue *second)
 {
     for (size_t i = 0; i < config->signal_count; i++) {
-        switch (config->signals[i].type) {
-            case SIGNAL_BOOLEAN: if (first[i].boolean != second[i].boolean) return false; break;
-            case SIGNAL_INT32: if (first[i].integer != second[i].integer) return false; break;
-            case SIGNAL_FLOAT32: if (memcmp(&first[i].real, &second[i].real, sizeof(float))) return false; break;
-        }
+        if (!signal_values_equal(config->signals[i].type, first[i], second[i])) return false;
     }
     return true;
 }
@@ -113,7 +122,13 @@ static bool open_slot(SubscriptionRuntime *s) {
     if(!s->decode_values)return false;
     for(size_t i=0;i<c->signal_count;i++) {
         MmsValue *v=NULL;
-        switch(c->signals[i].type){case SIGNAL_BOOLEAN:v=MmsValue_newBoolean(false);break;case SIGNAL_INT32:v=MmsValue_newInteger(32);break;case SIGNAL_FLOAT32:v=MmsValue_newFloat(0.0f);break;}
+        switch(c->signals[i].type) {
+            case SIGNAL_BOOLEAN: v=MmsValue_newBoolean(false); break;
+            case SIGNAL_INT32: v=MmsValue_newInteger(32); break;
+            case SIGNAL_FLOAT32: v=MmsValue_newFloat(0.0f); break;
+            case SIGNAL_QUALITY: v=MmsValue_newBitString(DEVICE_QUALITY_BITS); break;
+            case SIGNAL_UTC_TIME: v=MmsValue_newUtcTime(0); break;
+        }
         if(!v){close_slot(s);return false;}MmsValue_setElement(s->decode_values,(int)i,v);
     }
     s->receiver=GooseReceiver_create();if(!s->receiver){close_slot(s);return false;}
@@ -149,19 +164,49 @@ bool subscriber_manager_init(SubscriberManager *m,const DeviceConfig *config,cha
                          false,0,0,"no_accepted_value");
     }return true;
 }
+static bool read_one_frame(void *context)
+{
+    SubscriptionRuntime *s=context;
+    if (s->owner->fatal) return false;
+    bool decoded;
+    do {
+        errno=0;
+        decoded=GooseReceiver_tickWithTimestamp(s->receiver,
+                    s->owner->log_accepted_frames ? &s->socket_read_ns : NULL);
+    } while (!decoded && errno==EINTR);
+    /* A rejected truncated datagram also consumed one FIFO slot. */
+    if (decoded || errno==0) return true;
+    if (errno!=EAGAIN && errno!=EWOULDBLOCK) s->owner->fatal=true;
+    return false;
+}
+static uint32_t queued_frame_bound(void *context)
+{
+    SubscriptionRuntime *s=context;
+    uint32_t memory[SK_MEMINFO_VARS];
+    socklen_t size=sizeof(memory);
+    if (getsockopt(s->fd, SOL_SOCKET, SO_MEMINFO, memory, &size) ||
+        size < (SK_MEMINFO_RMEM_ALLOC+1)*sizeof(*memory)) {
+        s->owner->fatal=true;
+        return 0;
+    }
+    /* AF_PACKET charges the skb allocation to sk_rmem_alloc before queueing.
+     * Our Ethernet filter requires at least ETH_HLEN bytes per queued frame.
+     * Dividing by the header yields an upper bound independent of frame sizes. */
+    return memory[SK_MEMINFO_RMEM_ALLOC] / ETH_HLEN;
+}
 bool subscriber_manager_tick(SubscriberManager *m,const struct pollfd *ready,uint64_t now,char *error,size_t size) {
     for(size_t i=0;i<m->count;i++) {
         SubscriptionRuntime *s=&m->items[i];
-        if(rx_expire(&s->freshness,now)) {
+        if(ready[i].revents&(POLLERR|POLLHUP|POLLNVAL)){snprintf(error,size,"receiver socket failed: %s",s->config->stream_id);return false;}
+        bool expired=rx_supervise_tick(&s->freshness,now,(ready[i].revents&POLLIN)!=0,
+                                       read_one_frame,queued_frame_bound,s);
+        if(m->fatal){snprintf(error,size,"fatal callback error");return false;}
+        if(expired) {
             device_log_dataset("SUBSCRIPTION_EXPIRED",s->config,now,(int64_t)s->epoch,
                                s->last_st,s->last_sq,s->last_accepted);
             s->epoch++;
             event(s,"RECEIVER_REARMED","scope=one_subscription preserve_last_value reset_application_sequence",s->last_st,s->last_sq);
         }
-        if(ready[i].revents&(POLLERR|POLLHUP|POLLNVAL)){snprintf(error,size,"receiver socket failed: %s",s->config->stream_id);return false;}
-        if(ready[i].revents&POLLIN)
-            GooseReceiver_tickWithTimestamp(s->receiver,m->log_accepted_frames ? &s->socket_read_ns : NULL);
-        if(m->fatal){snprintf(error,size,"fatal callback error");return false;}
     }return true;
 }
 uint64_t subscriber_manager_deadline(const SubscriberManager *m)

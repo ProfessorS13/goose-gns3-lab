@@ -51,6 +51,28 @@ def encoded(document):
     return (json.dumps(document, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
 
 
+VALUE_BYTES = {"BOOLEAN": 1, "INT32": 5, "FLOAT32": 5, "QUALITY": 3, "UTC_TIME": 8}
+
+
+def tlv_size(content_bytes):
+    length_bytes = 1
+    if content_bytes >= 128:
+        length_bytes += (content_bytes.bit_length() + 7) // 8
+    return 1 + length_bytes + content_bytes
+
+
+def max_frame_bytes(stream):
+    """Conservative BER bound for the supported fields, excluding Ethernet FCS."""
+    goose = stream["goose"]
+    references = sum(tlv_size(len(goose[key].encode("ascii"))) for key in
+                     ("gocb_ref", "dataset_ref", "go_id"))
+    # TAL, stNum, sqNum, confRev and entry count can require a leading zero.
+    fixed_fields = 5 * tlv_size(5) + tlv_size(8) + 2 * tlv_size(1)
+    values = sum(tlv_size(VALUE_BYTES[field["type"]]) for field in stream["dataset"])
+    ethernet_header = 18 if goose["vlan"]["enabled"] else 14
+    return ethernet_header + 8 + tlv_size(references + fixed_fields + tlv_size(values))
+
+
 def _stream_errors(streams):
     errors = []
     ids, addresses, refs = set(), set(), set()
@@ -67,6 +89,14 @@ def _stream_errors(streams):
         t = g["timing"]
         if t["tal_ms"] <= max([t["steady_interval_ms"]] + t["retransmission_intervals_ms"]):
             errors.append("TAL must exceed every interval: " + sid)
+        if t["profile_kind"] == "nps":
+            intervals = [*t["retransmission_intervals_ms"], t["steady_interval_ms"]]
+            if any(a > b for a, b in zip(intervals, intervals[1:])):
+                errors.append("NPS retransmission intervals must be nondecreasing: " + sid)
+        if any(f["type"] == "QUALITY" and type(f["initial"]) is not int for f in s["dataset"]):
+            errors.append("QUALITY requires a 13-bit integer: " + sid)
+        if max_frame_bytes(s) > 1500 + (18 if g["vlan"]["enabled"] else 14):
+            errors.append("Maximum GOOSE Ethernet payload exceeds MTU 1500: " + sid)
         names = [x["name"] for x in s["dataset"]]
         if len(names) != len(set(names)): errors.append("duplicate signal name: " + sid)
     return errors

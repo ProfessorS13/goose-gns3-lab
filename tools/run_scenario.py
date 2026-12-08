@@ -121,10 +121,11 @@ def load_scenario(source, *, allow_names=False):
         if isinstance(values, dict) and (not values or any(not re.fullmatch(r"[A-Za-z_][\w.-]*", field)
                                                           for field in values)):
             raise ValueError(f"Action {index}: expected named DataSet fields.")
-        if any(type(value) not in (bool, int, float)
+        if any(type(value) not in (bool, int, float, str)
+               or (type(value) is str and not re.fullmatch(r"[0-9A-Fa-f]{16}", value))
                or (type(value) is float and not math.isfinite(value))
                for value in (values.values() if isinstance(values, dict) else values)):
-            raise ValueError(f"Action {index}: values must be booleans or finite numbers.")
+            raise ValueError(f"Action {index}: expected boolean, finite number or 16 hex digits for UTC_TIME.")
         action = Action(at, node, stream, values if isinstance(values, dict) else tuple(values))
         if actions and at != actions[-1].at_ms:
             targets_at_time.clear()
@@ -184,6 +185,8 @@ def validate_values(action, fields, index):
     for value, field in items:
         kind = field["type"]
         valid = ((kind == "BOOLEAN" and type(value) is bool)
+                 or (kind == "QUALITY" and type(value) is int and 0 <= value <= 8191)
+                 or (kind == "UTC_TIME" and type(value) is str and re.fullmatch(r"[0-9A-Fa-f]{16}", value))
                  or (kind == "INT32" and type(value) is int and -2**31 <= value < 2**31)
                  or (kind == "FLOAT32" and type(value) in (int, float)
                      and -3.4028234663852886e38 <= value <= 3.4028234663852886e38
@@ -291,6 +294,8 @@ def main():
         if args.validate_file:
             print(f"SCENARIO_FILE_OK: {len(actions)} actions, {len({action.target for action in actions})} publication targets")
             return
+        from measurement_qos import require_matrix
+        require_matrix(args.project, args.api, args.origin)
         client = PanelClient(args.api, args.origin, args.project)
         states = preflight(client, actions)
         if args.check:

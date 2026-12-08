@@ -1,0 +1,7 @@
+{
+  "ovs_node": "595ddad9-164e-5ebf-ae69-1f0371bbee51",
+  "bridge": "br-g0cb5c3a12e",
+  "image": "goose-device:0.3.2-live.2",
+  "autostart_config": "/opt/gns3-lab-panel/configs/runtime-0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d.json",
+  "runtime_binary": "/opt/gns3-lab-panel/runtime/goose-device-0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d"
+}

@@ -1,6 +1,8 @@
 """Reconcile GOOSE applications with the lifecycle of selected GNS3 Docker nodes."""
 
 import argparse
+from contextlib import suppress
+from hashlib import file_digest
 import json
 import logging
 from pathlib import Path, PurePosixPath
@@ -10,7 +12,7 @@ import subprocess
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from lab_devices import DEVICE_CONF, device_lock, enroll_native_devices, read_devices, write_json
 from live_link_probe import remote_run
@@ -81,12 +83,29 @@ def launch_runtime(container, config, source, binary):
     if source:
         remote_run(["docker", "cp", str(source), f"{container}:{config}"])
     remote_run(["docker", "exec", container, "test", "-r", config])
+    with Path(binary).open("rb") as executable:
+        expected = file_digest(executable, "sha256").hexdigest()
+    installed = None
     try:
         remote_run(["docker", "exec", container, "test", "-x", DEVICE_BINARY])
     except subprocess.CalledProcessError as error:
         if error.returncode != 1:
             raise
-        remote_run(["docker", "cp", str(binary), f"{container}:{DEVICE_BINARY}"])
+    else:
+        installed = remote_run(["docker", "exec", container, "sha256sum", "--", DEVICE_BINARY]).split()[0]
+    if installed != expected:
+        staged = f"{DEVICE_BINARY}.{uuid4().hex}.tmp"
+        try:
+            remote_run(["docker", "cp", str(binary), f"{container}:{staged}"])
+            remote_run(["docker", "exec", container, "test", "-x", staged])
+            copied = remote_run(["docker", "exec", container, "sha256sum", "--", staged]).split()[0]
+            if copied != expected:
+                raise ValueError("Контрольная сумма рантайма устройства после копирования отличается.")
+            remote_run(["docker", "exec", container, "mv", "-fT", "--", staged, DEVICE_BINARY])
+        except Exception:
+            with suppress(OSError, subprocess.SubprocessError):
+                remote_run(["docker", "exec", container, "rm", "-f", "--", staged])
+            raise
     remote_run([
         "docker", "exec", "-d", "-e", "GOOSE_LIVE_RX=1", container,
         "flock", "-n", "-F", "/run/gns3-goose-runtime.lock", DEVICE_BINARY,
@@ -202,6 +221,17 @@ def reconcile(base, project, nodes, available, binary, checks, missing, recoveri
             logging.warning("launch check failed for %s: %s", device, error)
 
 
+def reconcile_devices(base, project, nodes, available, state, binary, checks, missing, recoveries, running):
+    """Reconcile only the selected project's managed runtimes in one bounded pass."""
+    with device_lock(state, project):
+        records = read_devices(state, project)
+        dynamic = {identifier: (config["device"]["device_id"], DEVICE_CONF, path)
+                   for identifier, (path, config) in records.items()
+                   if config["publications"] or config["subscriptions"]}
+        baseline = {identifier: spec for identifier, spec in nodes.items() if identifier not in records}
+        reconcile(base, project, baseline | dynamic, available, binary, checks, missing, recoveries, running)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
@@ -225,15 +255,8 @@ def main():
             available = active_nodes(base)
             template = args.config.parent.parent / "generated" / "base" / "uso-02.json"
             enroll_native_devices(args.state, project, available, nodes, template, args.image)
-            with device_lock(args.state, project):
-                records = read_devices(args.state, project)
-                dynamic = {
-                    identifier: (config["device"]["device_id"], DEVICE_CONF, path)
-                    for identifier, (path, config) in records.items()
-                    if config["publications"] or config["subscriptions"]
-                }
-                baseline = {identifier: spec for identifier, spec in nodes.items() if identifier not in records}
-                reconcile(base, project, baseline | dynamic, available, args.binary, checks, missing, recoveries, running)
+            reconcile_devices(base, project, nodes, available, args.state, args.binary,
+                              checks, missing, recoveries, running)
             write_json(args.state / project / "runtime-status.json",
                        {"at": time.monotonic(), "nodes": {node: container for container, node in running.items()}})
             last_error = None

@@ -1,0 +1,465 @@
+{
+  "device_config_version": "0.2",
+  "project_id": "goose-nps-control",
+  "source_project_sha256": "f2d02dcd121ccda0f6a52a88c2f276919ad24bd62a8746ec76f707183168838e",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd",
+  "experiment": {
+    "experiment_id": "nps-control",
+    "duration_s": null,
+    "on_scenario_end": "continue_exchange"
+  },
+  "device": {
+    "device_id": "uso-02",
+    "role": "uso",
+    "interface": "eth0"
+  },
+  "publications": [],
+  "subscriptions": [
+    {
+      "stream_id": "kc01.commands",
+      "publisher": "kc-01",
+      "goose": {
+        "appid": 1003,
+        "destination_mac": "01:0c:cd:01:00:13",
+        "gocb_ref": "kc01/LLN0$GO$gcbCommands",
+        "dataset_ref": "kc01/LLN0$Commands",
+        "go_id": "kc01.commands",
+        "conf_rev": 5,
+        "vlan": {
+          "enabled": true,
+          "vid": 0,
+          "pcp": 4
+        },
+        "timing": {
+          "profile_kind": "nps",
+          "retransmission_intervals_ms": [
+            10,
+            20,
+            40,
+            80,
+            160,
+            320,
+            640
+          ],
+          "steady_interval_ms": 1000,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "command_start",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "command_stop",
+          "type": "BOOLEAN",
+          "initial": false
+        },
+        {
+          "name": "signal_1",
+          "type": "INT32",
+          "initial": 0
+        },
+        {
+          "name": "signsl_2.val",
+          "type": "FLOAT32",
+          "initial": 0
+        }
+      ]
+    },
+    {
+      "stream_id": "kc01.process",
+      "publisher": "kc-01",
+      "goose": {
+        "appid": 1004,
+        "destination_mac": "01:0c:cd:01:00:14",
+        "gocb_ref": "kc01/LLN0$GO$gcbProcess",
+        "dataset_ref": "kc01/LLN0$Process",
+        "go_id": "kc01.process",
+        "conf_rev": 1,
+        "vlan": {
+          "enabled": true,
+          "vid": 0,
+          "pcp": 4
+        },
+        "timing": {
+          "profile_kind": "nps",
+          "retransmission_intervals_ms": [
+            10,
+            20,
+            40,
+            80,
+            160,
+            320,
+            640
+          ],
+          "steady_interval_ms": 1000,
+          "tal_ms": 3000
+        }
+      },
+      "dataset": [
+        {
+          "name": "pump1_suction_pressure.val",
+          "type": "FLOAT32",
+          "initial": 0.75
+        },
+        {
+          "name": "pump1_suction_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_suction_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_outlet_pressure.val",
+          "type": "FLOAT32",
+          "initial": 5.0
+        },
+        {
+          "name": "pump1_outlet_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_outlet_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_flow.val",
+          "type": "FLOAT32",
+          "initial": 1200.0
+        },
+        {
+          "name": "pump1_flow.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_flow.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_speed.val",
+          "type": "FLOAT32",
+          "initial": 1480.0
+        },
+        {
+          "name": "pump1_speed.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_speed.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_motor_current.val",
+          "type": "FLOAT32",
+          "initial": 132.0
+        },
+        {
+          "name": "pump1_motor_current.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_motor_current.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_bearing_temp.val",
+          "type": "FLOAT32",
+          "initial": 45.0
+        },
+        {
+          "name": "pump1_bearing_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_bearing_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_vibration.val",
+          "type": "FLOAT32",
+          "initial": 1.25
+        },
+        {
+          "name": "pump1_vibration.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_vibration.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump1_seal_temp.val",
+          "type": "FLOAT32",
+          "initial": 42.0
+        },
+        {
+          "name": "pump1_seal_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump1_seal_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_suction_pressure.val",
+          "type": "FLOAT32",
+          "initial": 0.75
+        },
+        {
+          "name": "pump2_suction_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_suction_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_outlet_pressure.val",
+          "type": "FLOAT32",
+          "initial": 5.0
+        },
+        {
+          "name": "pump2_outlet_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_outlet_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_flow.val",
+          "type": "FLOAT32",
+          "initial": 1200.0
+        },
+        {
+          "name": "pump2_flow.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_flow.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_speed.val",
+          "type": "FLOAT32",
+          "initial": 1480.0
+        },
+        {
+          "name": "pump2_speed.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_speed.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_motor_current.val",
+          "type": "FLOAT32",
+          "initial": 132.0
+        },
+        {
+          "name": "pump2_motor_current.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_motor_current.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_bearing_temp.val",
+          "type": "FLOAT32",
+          "initial": 45.0
+        },
+        {
+          "name": "pump2_bearing_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_bearing_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_vibration.val",
+          "type": "FLOAT32",
+          "initial": 1.25
+        },
+        {
+          "name": "pump2_vibration.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_vibration.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump2_seal_temp.val",
+          "type": "FLOAT32",
+          "initial": 42.0
+        },
+        {
+          "name": "pump2_seal_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump2_seal_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_suction_pressure.val",
+          "type": "FLOAT32",
+          "initial": 0.75
+        },
+        {
+          "name": "pump3_suction_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_suction_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_outlet_pressure.val",
+          "type": "FLOAT32",
+          "initial": 5.0
+        },
+        {
+          "name": "pump3_outlet_pressure.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_outlet_pressure.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_flow.val",
+          "type": "FLOAT32",
+          "initial": 1200.0
+        },
+        {
+          "name": "pump3_flow.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_flow.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_speed.val",
+          "type": "FLOAT32",
+          "initial": 1480.0
+        },
+        {
+          "name": "pump3_speed.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_speed.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_motor_current.val",
+          "type": "FLOAT32",
+          "initial": 132.0
+        },
+        {
+          "name": "pump3_motor_current.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_motor_current.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_bearing_temp.val",
+          "type": "FLOAT32",
+          "initial": 45.0
+        },
+        {
+          "name": "pump3_bearing_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_bearing_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_vibration.val",
+          "type": "FLOAT32",
+          "initial": 1.25
+        },
+        {
+          "name": "pump3_vibration.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_vibration.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        },
+        {
+          "name": "pump3_seal_temp.val",
+          "type": "FLOAT32",
+          "initial": 42.0
+        },
+        {
+          "name": "pump3_seal_temp.q",
+          "type": "QUALITY",
+          "initial": 0
+        },
+        {
+          "name": "pump3_seal_temp.t",
+          "type": "UTC_TIME",
+          "initial": "6b0e40000000008a"
+        }
+      ]
+    }
+  ]
+}

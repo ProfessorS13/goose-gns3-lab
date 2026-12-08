@@ -48,8 +48,8 @@ except (OSError, ValueError) as exc:
     sys.exit(str(exc))
 '''
 
-def remote_run(command, *, source=None):
-    result = subprocess.run(command, input=source, capture_output=True, encoding="utf-8", check=True, timeout=6)
+def remote_run(command, *, source=None, timeout=6):
+    result = subprocess.run(command, input=source, capture_output=True, encoding="utf-8", check=True, timeout=timeout)
     return result.stdout
 
 

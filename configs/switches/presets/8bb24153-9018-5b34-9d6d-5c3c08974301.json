@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "01 Контроль · VLAN 100",
+  "ports": [
+    {
+      "label": "УСО-1",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "УСО-2",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "УСО-3",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "КЦ",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "Фон",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    }
+  ],
+  "mirror": null
+}

@@ -76,13 +76,16 @@ def tt6_delivery(source, receiver, offsets, observation, selection=None):
     window_start, window_end = observation
     actions = [row for row in source if row["event"] == "TIMED_ACTION" and row["status"] == "applied"]
     occurrences = Counter(row["st"] for row in actions)
-    sends, receives = defaultdict(list), defaultdict(list)
+    sends, state_sends, receives = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in source:
         if row["event"] == "PUBLISH_ATTEMPT" and row["rc"] == 0:
             sends[row["st"], row["revision"], row["sq"]].append(row)
+            state_sends[row["st"], row["revision"]].append(row)
     for row in receiver:
         if row["event"] == "RX_FRAME_ACCEPTED":
             receives[row["st"]].append(row)
+    rx_until = max((rx["accept_after_ns"] - receiver_offset for rows in receives.values() for rx in rows),
+                   default=None)
     records = []
     for action in actions:
         start = action["apply_before_ns"] - source_offset
@@ -93,13 +96,28 @@ def tt6_delivery(source, receiver, offsets, observation, selection=None):
                "apply_log": [action["filename"], action["line"]]}
         records.append(row)
         if not 0 < window_start <= start <= applied <= window_end or occurrences[action["st"]] != 1:
+            row["reason"] = "invalid_action_window_or_repeated_state"
             continue
         if selection and not selection[0] <= start <= applied < selection[1]:
+            row["reason"] = "action_straddles_selection"
             continue
-        candidates = [rx for rx in receives[action["st"]] if rx["accept_after_ns"]-receiver_offset >= applied]
+        candidates = [rx for rx in receives.get(action["st"], ())
+                      if rx["accept_after_ns"] - receiver_offset >= applied]
         if not candidates:
-            if receives and applied + TT6_LIMIT_NS <= window_end:
+            deadline = applied + TT6_LIMIT_NS
+            tx = [event for event in state_sends.get((action["st"], action.get("revision")), ())
+                  if applied <= event["send_before_ns"] - source_offset <= event["send_after_ns"] - source_offset
+                  <= window_end]
+            if not tx:
+                row["reason"] = "no_confirmed_tx"
+            elif rx_until is None:
+                row["reason"] = "no_rx_evidence"
+            elif deadline > window_end or rx_until < deadline:
+                row["reason"] = "insufficient_rx_follow_up"
+            else:
                 row["status"] = "not_observed"
+                first_tx = min(tx, key=lambda event: event["send_before_ns"])
+                row["tx_log"] = [first_tx["filename"], first_tx["line"]]
             continue
         rx = min(candidates, key=lambda event: event["accept_after_ns"])
         read, callback, first, last = (rx[key] - receiver_offset for key in
@@ -107,11 +125,14 @@ def tt6_delivery(source, receiver, offsets, observation, selection=None):
         tx = sends[action["st"], action["revision"], rx["sq"]]
         if (len(tx) != 1 or not applied <= tx[0]["send_before_ns"]-source_offset <= read <= callback <= first <= last
                 or tx[0]["send_after_ns"] < tx[0]["send_before_ns"] or last > window_end):
+            row["reason"] = "rx_without_confirmed_tx_or_invalid_timestamps"
             continue
         lower, upper = first - applied, last - start
         status = "on_time" if upper <= TT6_LIMIT_NS else "late" if lower > TT6_LIMIT_NS else "unverified"
         row.update(status=status, latency_ns=[lower, upper], sq_num=rx["sq"],
                    tx_log=[tx[0]["filename"], tx[0]["line"]], rx_log=[rx["filename"], rx["line"]])
+        if status == "unverified":
+            row["reason"] = "threshold_straddled"
     counts = Counter(row["status"] for row in records)
     late_or_missing = counts["late"] + counts["not_observed"]
     verdict = ("failed" if late_or_missing else "unverified" if counts["unverified"] or not records else "passed")

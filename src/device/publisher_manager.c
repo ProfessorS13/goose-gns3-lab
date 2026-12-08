@@ -20,6 +20,14 @@ static LinkedList build_dataset(PublicationRuntime *p)
                 if (value) MmsValue_setInt32(value, p->current[i].integer);
                 break;
             case SIGNAL_FLOAT32: value = MmsValue_newFloat(p->current[i].real); break;
+            case SIGNAL_QUALITY:
+                value = MmsValue_newBitString(DEVICE_QUALITY_BITS);
+                if (value) MmsValue_setBitStringFromInteger(value, p->current[i].quality);
+                break;
+            case SIGNAL_UTC_TIME:
+                value = MmsValue_newUtcTime(0);
+                if (value) MmsValue_setUtcTimeByBuffer(value, p->current[i].utc_time);
+                break;
         }
         p->elements[i] = value;
         if (value) tail = LinkedList_insertAfter(tail, value);
@@ -32,22 +40,12 @@ static LinkedList build_dataset(PublicationRuntime *p)
     return head;
 }
 
-static bool same_value(SignalType type, SignalValue left, SignalValue right)
-{
-    switch (type) {
-        case SIGNAL_BOOLEAN: return left.boolean == right.boolean;
-        case SIGNAL_INT32: return left.integer == right.integer;
-        case SIGNAL_FLOAT32: return memcmp(&left.real, &right.real, sizeof(float)) == 0;
-    }
-    return false;
-}
-
 bool publisher_replace_dataset(PublicationRuntime *p, const SignalValue *candidate, uint64_t now,
                                DatasetApplyTime *timing)
 {
     size_t count = p->config->signal_count;
     size_t i = 0;
-    while (i < count && same_value(p->config->signals[i].type, p->current[i], candidate[i])) i++;
+    while (i < count && signal_values_equal(p->config->signals[i].type, p->current[i], candidate[i])) i++;
     if (i == count) return true;
     if (p->revision == UINT32_MAX) return false;
     /* This thread owns the encoder, values and snapshots. The whole update
@@ -58,6 +56,8 @@ bool publisher_replace_dataset(PublicationRuntime *p, const SignalValue *candida
             case SIGNAL_BOOLEAN: MmsValue_setBoolean(p->elements[i], candidate[i].boolean); break;
             case SIGNAL_INT32: MmsValue_setInt32(p->elements[i], candidate[i].integer); break;
             case SIGNAL_FLOAT32: MmsValue_setFloat(p->elements[i], candidate[i].real); break;
+            case SIGNAL_QUALITY: MmsValue_setBitStringFromInteger(p->elements[i], candidate[i].quality); break;
+            case SIGNAL_UTC_TIME: MmsValue_setUtcTimeByBuffer(p->elements[i], candidate[i].utc_time); break;
         }
     }
     memcpy(p->current, candidate, count * sizeof(*candidate));
@@ -104,7 +104,19 @@ bool publisher_manager_init(PublisherManager *m,const DeviceConfig *config,uint6
     }
     return true;
 }
+
+bool publisher_manager_quiesce(PublisherManager *m)
+{
+    if (!m->quiesce_before_ns) {
+        m->quiesce_before_ns = device_log_monotonic_ns();
+        if (!m->quiesce_before_ns) return false;
+        m->quiesce_after_ns = device_log_monotonic_ns();
+    }
+    return m->quiesce_after_ns >= m->quiesce_before_ns;
+}
+
 bool publisher_manager_tick(PublisherManager *m,uint64_t now,char *error,size_t size) {
+    if (m->quiesce_before_ns) return true;
     for(size_t i=0;i<m->count;i++) {
         PublicationRuntime *p=&m->items[i];const StreamConfig *s=p->config;
         if(now<p->schedule.next_due_ns) continue;
@@ -127,6 +139,7 @@ bool publisher_manager_tick(PublisherManager *m,uint64_t now,char *error,size_t 
 
 uint64_t publisher_manager_deadline(const PublisherManager *m)
 {
+    if (m->quiesce_before_ns) return 0;
     uint64_t earliest = 0;
     for (size_t i = 0; i < m->count; i++) {
         uint64_t due = m->items[i].schedule.next_due_ns;

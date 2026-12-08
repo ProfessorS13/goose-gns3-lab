@@ -1,0 +1,6 @@
+{
+  "compiler": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+  "flags": ["-x", "c", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"],
+  "source_sha256": "a0fe6ab8dbf56d216360899f96453729d29eee358b08e9773860c1c2bd73fe99",
+  "elf_sha256": "c05a041c67f0828b663098cbcc93989fbab4aa3bb010578f53b1db8574ba6596"
+}

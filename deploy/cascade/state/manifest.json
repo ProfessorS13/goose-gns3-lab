@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "project_id": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d",
+  "project_name": "goose-nps-cascade-dev",
+  "gns3_version": "2.2.61",
+  "source_release": "c57aa8ff893ad13d9abc838fdf97228a703a6a43",
+  "device_elf_sha256": "c12b6aeff6946f53036a451adf32ea387ae88d04c94a465a8530da6bcec4c640",
+  "background_elf_sha256": "c05a041c67f0828b663098cbcc93989fbab4aa3bb010578f53b1db8574ba6596",
+  "files": {
+    "configs/projects.d/0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d.json": "a9e1c49e392bdad58e88b07eb29e4b98a4c907ef216b90b5555ee13107ac4ec0",
+    "configs/runtime-0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d.json": "da2f20c0182edbc20b8324204fb883c46716f9ddfa817c847bb947a4d27a287b",
+    "network.json": "40d0eb24853266b5e709cb9b49345cad70348146b08cc806beb0521c63f8c38e",
+    "panel/devices/6bfcd61c-616e-4798-b495-cac8811b1507.json": "c803a0891bd4f174522fd972ffa167e300b6419af5e42e73732f76da1597bce4",
+    "panel/devices/8cef3469-dcea-4559-a31b-c876b743ee1c.json": "e7dc24aa41c89d17e17f02f2609806d5238e08056477967df9f61431553d8461",
+    "panel/devices/c1badec8-bb91-471c-9720-f05ebca9e6fe.json": "a3d86f7b5463eb0b4da2ec01225f72dc80fafe3e64df69224e7a0c9433959345",
+    "panel/devices/f192c0a1-87e1-490f-a74c-97f5557b9cbb.json": "fcda4a2f55dca01660346ad1864cddf0896099ffa7999a5fdba8f05471820c49",
+    "panel/ovs-ports-5e9197f5-8d77-40c5-ac9c-532d8459bfc7.json": "3a8b00a8e9b9630f30f87d2d439c8d771f1adecb259184e7cf711fe082dd6632",
+    "panel/ovs-switches.json": "1729396ba940c95df092bc396a71b07568ed92da4ea20f7f7c7c65a2b6582a68",
+    "panel/project-qos.json": "a67b9f5afdd42a7c8de189340e2cd48c4d8925ca3e78fd3ce45ad606ddda8e4c",
+    "panel/scenarios/f21aa376-9d9e-437c-9a6a-df7cd55fb3d7.json": "ca57b85d04bc689232efc15683b6d2c1781ff26ce00f31086a3c72840d0b8c06",
+    "project/goose-nps-cascade-dev.gns3": "45a52edc4213ff3ce876391453d19a2f3fc4ab7bb4fe71943eea97f94c0794b5"
+  }
+}

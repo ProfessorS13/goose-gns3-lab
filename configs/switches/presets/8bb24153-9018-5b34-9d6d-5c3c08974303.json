@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "name": "03 A · общий PCP · 2 Мбит/с",
+  "ports": [
+    {
+      "label": "УСО-1",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": {
+        "backend": "tc-ets",
+        "limit_kbps": 2000,
+        "queue_limits": [
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          }
+        ],
+        "strict_bands": 1,
+        "ets_quanta_bytes": [
+          1514,
+          1514,
+          1514
+        ],
+        "pcp_to_queue": [
+          1,
+          1,
+          2,
+          2,
+          2,
+          2,
+          3,
+          3
+        ],
+        "default_queue": 1,
+        "untagged_goose_queue": null,
+        "tagged_goose_queue": null
+      },
+      "qos_sources": {"buffer_source": "lab_assumption", "pcp_source": "lab_assumption"}
+    },
+    {
+      "label": "УСО-2",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "УСО-3",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "КЦ",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "Фон",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    }
+  ],
+  "mirror": null
+}

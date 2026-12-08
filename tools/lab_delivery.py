@@ -225,6 +225,7 @@ class DeliveryWindows:
         status = ("invalid" if not measured["quality_ok"] else
                   "no_frames" if not measured["eligible"] else "ok")
         ratio = measured["delivery_ratio"]
+        observed_ratio = measured["delivery_observed_ratio"]
         application = (application_summary(journal_state, pair.stream_id, matches, window, offsets, self.wait_ms)
                        if measured["quality_ok"] else {"status": "invalid_capture"})
         return {"at": at, "application": application, "status": status, "sent": measured["eligible"], "observed": measured["observed"],
@@ -232,6 +233,7 @@ class DeliveryWindows:
                 "window_start_ns": str(window["start_ns"]), "window_end_ns": str(window["end_ns"]),
                 "delay": measured["delay"], "jitter": measured["jitter_abs"],
                 "delivery_pct": ratio * 100 if ratio is not None else None,
+                "delivery_observed_pct": observed_ratio * 100 if observed_ratio is not None else None,
                 "capture_drops": [metadata[source]["dropped"], metadata[target]["dropped"]],
                 "capture_drop_details": [metadata[source].get("drop_details"), metadata[target].get("drop_details")],
                 "undecoded_goose": [metadata[source]["undecoded_goose"], metadata[target]["undecoded_goose"]],

@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 import sqlite3
 import subprocess
+import tempfile
 from threading import Event, Lock, Thread
 import time
 from types import SimpleNamespace
@@ -17,40 +18,77 @@ from urllib.request import urlopen
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from capture_goose_taps import TICK_S
+from compact_run import export_compact
+from gns3_autostart import load_config as autostart_config, reconcile_devices
 from lab_devices import write_json
 from lab_metrics import VM_RESOURCES, VM_RESOURCE_SAMPLES, resource_summary, sample_vm_resources
-from lab_ovs import read_bridge
-from lab_qos import read_qos
+from lab_ovs import bridge_lock
+from lab_qos import read_qos, require_verified
 from live_link_probe import remote_run
+from nps_cascade_transit import visual_ports
 from ovs_profiles import effective, switch_snapshot
-from reconcile_goose_capture import clock_snapshot
+from project_isolation import run_guard
+from reconcile_goose_capture import clock_snapshot, monotonic_offset
 from run_scenario import Action, read_scenario
-from scenario_delivery import CONFIG_EPOCHS, MANUAL_JOURNAL, WAIT_MS, delivery, read_manual_actions
-from scenario_traffic import traffic_stream
+from scenario_delivery import CONFIG_EPOCHS, MANUAL_JOURNAL, TRAFFIC_PHASES, WAIT_MS, delivery, read_manual_actions
+from mandatory_checks import mandatory_checks
+from scenario_traffic import traffic_stream, validate_traffic
 from timed_scenario import analyze, deadline_verdict, request, resolve_project, runtime_config, stage, validate_deadlines
 
 
 TERMINAL = {"completed", "failed", "cancelled"}
 PASSIVE_NODES = {"cloud", "ethernet_hub", "ethernet_switch", "nat"}
+CAPTURE_TAIL_S = 30
+DRAIN_TAIL_MS = 5000
 WATCH_PLAN = """
 from pathlib import Path
+import json
 import sys
 import time
 
-path, run, timeout = sys.argv[1:]
-prefix = f"detail=id={run} status="
+path, plan_id, run, timeout, expected_json = sys.argv[1:]
+expected = json.loads(expected_json)
+seen = 0
+valid = True
+last_applied = last_decision = None
 deadline = time.monotonic() + float(timeout)
 with Path(path).open(encoding="utf-8") as log:
     while time.monotonic() < deadline:
         offset = log.tell()
         line = log.readline()
-        if line.endswith("\\n"):
-            if line.startswith("event=TIMED_PLAN_FINISHED ") and prefix in line:
-                print(line.split(prefix, 1)[1].split()[0])
-                sys.exit(0)
-        else:
+        if not line.endswith("\\n"):
             log.seek(offset)
             time.sleep(0.25)
+            continue
+        if not line.startswith(("event=TIMED_ACTION ", "event=TIMED_PLAN_FINISHED ")):
+            continue
+        head, _, detail = line.partition(" detail=")
+        if not detail.startswith(f"id={plan_id} "):
+            continue
+        fields = dict(token.split("=", 1) for token in head.split())
+        data = dict(token.split("=", 1) for token in detail.split())
+        if fields.get("run") != run or fields.get("detail_truncated") != "0":
+            valid = False
+        if fields["event"] == "TIMED_PLAN_FINISHED":
+            valid = valid and int(data["total"]) == int(data["processed"]) == seen == len(expected)
+            print(json.dumps(dict(status=data["status"], verified=valid,
+                                  last_applied=last_applied, last_decision=last_decision)))
+            sys.exit(0)
+        seen += 1
+        step, due, decision = (int(data[k]) for k in ("step", "deadline_ns", "decision_ns"))
+        if step != seen or seen > len(expected) or expected[seen-1] != [fields.get("stream"), due] or decision < due:
+            valid = False
+        if last_decision is None or decision > last_decision[0]:
+            last_decision = [decision, step]
+        if data["status"] == "applied":
+            before, after = int(data["apply_before_ns"]), int(data["apply_after_ns"])
+            if not decision <= before <= after:
+                valid = False
+            if last_applied is None or after > last_applied[0]:
+                last_applied = [after, step]
+        elif data["status"] != "no_change":
+            valid = False
 sys.exit(1)
 """
 
@@ -80,6 +118,7 @@ class ScenarioRuns:
         self.root = panel.args.state / panel.args.project / "scenario-runs"
         self.latest = self.root / "latest.json"
         self.lock = Lock()
+        self.console_poll_lock = Lock()
         self.cancelled = Event()
         self.manual_runtimes = {}
         current = self.status()
@@ -101,31 +140,86 @@ class ScenarioRuns:
         write_json(self.root / item["id"] / "status.json", item)
         return item
 
-    def begin(self, scenario, traffic=None, *, preparation=None, deadlines=None):
-        with self.lock:
+    def begin(self, scenario, traffic=None, *, validate=None, prepare=None, deadlines=None):
+        if traffic is not None:
+            traffic = validate_traffic(traffic, project=self.panel.args.project)
+        if not self.lock.acquire(blocking=False):
+            raise ValueError("Уже выполняется операция записи в этом проекте.")
+        try:
             current = self.status()
             if current and current["status"] not in TERMINAL:
                 raise ValueError("В этом проекте уже выполняется прогон.")
             manual = scenario is None
             deadlines = None if manual else validate_deadlines(deadlines)
-            if manual and not self.probes(self.panel.request("nodes")):
-                raise ValueError("Запустите хотя бы одно GOOSE-устройство на схеме.")
             run = uuid4().hex
             folder = self.root / run
             folder.mkdir(parents=True)
-            if not manual:
+            item = self.update({"id": run, "scenario": "Ручная запись" if manual else scenario["scenario"]["name"],
+                                "mode": "manual" if manual else "scenario", "project": self.panel.args.project,
+                                "started_ns": time.time_ns(), "traffic": traffic, "deadlines": deadlines,
+                                "scenario_source": None, "project_isolation": True}, "starting")
+            # A console read in flight finishes before the new run becomes visible.
+            with self.console_poll_lock:
+                write_json(self.latest, {"id": run})
+            try:
+                return self.start_worker(item, folder, scenario, validate, prepare)
+            except Exception as failure:
+                self.finalize(item, "failed", str(failure))
+                raise
+        finally:
+            self.lock.release()
+
+    def start_worker(self, item, folder, scenario, validate, prepare):
+        with ExitStack() as pending:
+            guard = pending.enter_context(run_guard(self.panel.args.project, folder, gns3=self.panel.args.gns3))
+            if validate:
+                scenario = validate()
+            nodes = self.panel.request("nodes")
+            if scenario is None and not self.probes(nodes):
+                raise ValueError("Запустите хотя бы одно GOOSE-устройство на схеме.")
+            bridges = self.panel.scenario_bridges(nodes)
+            # The NPS measurement guard already holds the audited bridge locks.
+            for bridge in sorted(set(bridges) - guard.qos_bridges):
+                pending.enter_context(bridge_lock(bridge))
+            if prepare:
+                preparation = prepare()
+            else:
+                preparation = None
+                for bridge in bridges:
+                    require_verified(read_qos(bridge, counters=True).public)
+            source_file = None
+            if scenario is not None:
                 write_json(folder / "scenario.json", scenario["scenario"])
-                (folder / "scenario.goose").write_text(scenario["script"], encoding="utf-8")
+                source = scenario.get("source")
+                if source and source["format"] == "json":
+                    source_file = "scenario-source.json"
+                    (folder / source_file).write_bytes(source["content"].encode("utf-8"))
+                else:
+                    source_file = "scenario.goose"
+                script = source["content"] if source and source["format"] == "goose" else scenario["script"]
+                (folder / "scenario.goose").write_bytes(script.encode("utf-8"))
+                write_json(folder / TRAFFIC_PHASES, self.new_traffic_phases())
             if preparation is not None:
                 write_json(folder / "preflight.json", preparation)
-            item = self.update({"id": run, "scenario": "Ручная запись" if manual else scenario["scenario"]["name"],
-                                "mode": "manual" if manual else "scenario",
-                                "project": self.panel.args.project, "started_ns": time.time_ns(),
-                                "traffic": traffic, "deadlines": deadlines}, "starting")
-            write_json(self.latest, {"id": run})
+            item = self.update(item, "starting", scenario_source=source_file)
             self.cancelled = Event()
-            Thread(target=self.run, args=(item, self.cancelled), daemon=True).start()
+            lease = pending.pop_all()
+            try:
+                Thread(target=self.run_locked, args=(item, self.cancelled, lease, bridges, guard), daemon=True).start()
+            except BaseException:
+                lease.close()
+                raise
             return item
+
+    def run_locked(self, item, cancelled, lease, bridges, guard):
+        status, error = "failed", None
+        try:
+            with lease:
+                item, status, error = self.run(item, cancelled, bridges, guard)
+        except Exception as failure:
+            status = "failed"
+            error = f"{error} / {failure}" if error else str(failure)
+        self.finalize(item, status, error)
 
     def begin_manual(self, body):
         if body:
@@ -211,12 +305,34 @@ class ScenarioRuns:
             time.sleep(0.5)
 
     def recover(self, current):
+        folder = self.root / current["id"]
+        (folder / ".end-capture").touch()
+        if current.get("project_isolation"):
+            for phase in ("before", "after"):
+                path = folder / f"project-isolation-{phase}.json"
+                if not path.exists():
+                    write_json(path, {"project": self.panel.args.project, "phase": phase, "status": "unverified",
+                                      "error": "Служба перезапустилась до сохранения наблюдения."})
         if current.get("mode") == "manual":
-            (self.root / current["id"] / ".end-capture").touch()
             self.finalize(current, "failed", "Служба записи перезапустилась. Целостность захвата не подтверждена.")
             return
+        if (tail := current.get("capture_tail")) and tail["status"] == "recording":
+            tail["status"] = "interrupted"
+        if (folder / TRAFFIC_PHASES).is_file():
+            phases = current.get("traffic_phases") or self.new_traffic_phases()
+            phases["status"] = "interrupted"
+            write_json(folder / TRAFFIC_PHASES, phases)
+            current["traffic_phases"] = phases
         try:
-            self.stop_nodes()
+            # A different project's run may already own the VM after this process restarted.
+            with tempfile.TemporaryDirectory(prefix=".recovery-", dir=folder) as temp:
+                try:
+                    with run_guard(self.panel.args.project, Path(temp), gns3=self.panel.args.gns3,
+                                   switch=False, qos_panel=None):
+                        self.stop_nodes()
+                finally:
+                    for snapshot in Path(temp).glob("project-isolation-*.json"):
+                        snapshot.replace(folder / ("recovery-" + snapshot.name))
             error = "Панель перезапустилась. Узлы остановлены."
         except Exception as failure:
             error = f"Панель перезапустилась. Остановка узлов не подтверждена: {failure}"
@@ -242,6 +358,13 @@ class ScenarioRuns:
 
     def ready(self, cancelled, manual=False):
         deadline = time.monotonic() + 60
+        args = self.panel.args
+        if not manual:
+            project, baseline = autostart_config(args.autostart_config or args.root / "configs/gns3-autostart.json")
+            if project != args.project:
+                raise ValueError("Профиль запуска устройств относится к другому проекту.")
+            binary = args.runtime_binary or args.root / "runtime/goose-device-live.2"
+            checks, missing, recoveries, running = {}, {}, {}, {}
         while True:
             self.check_cancelled(cancelled)
             nodes = self.panel.request("nodes")
@@ -251,6 +374,9 @@ class ScenarioRuns:
                 probes = self.probes(nodes)
                 if not probes:
                     raise ValueError("В проекте нет работающих GOOSE-устройств.")
+                if not manual:
+                    reconcile_devices(f"{args.gns3.rstrip('/')}/v2/projects/{project}", project, baseline,
+                                      nodes, args.state, binary, checks, missing, recoveries, running)
                 return resolve_project(self.panel.args.gns3, self.panel.args.project, probes)[2]
             except (OSError, ValueError, subprocess.SubprocessError):
                 if time.monotonic() >= deadline:
@@ -258,9 +384,7 @@ class ScenarioRuns:
                 cancelled.wait(1)
 
     @contextmanager
-    def capture(self, folder, cancelled):
-        nodes = self.panel.request("nodes")
-        taps = sorted(set(self.panel.switch_mappings(nodes).values()))
+    def capture(self, folder, cancelled, taps, bridges):
         if not taps:
             raise ValueError("В проекте нет TAP-портов коммутатора OVS.")
         flag = folder / ".end-capture"
@@ -268,6 +392,11 @@ class ScenarioRuns:
         command = ["sudo", "-n", "/usr/bin/python3", "-I", "-B",
                    str(self.panel.args.root / "tools/capture_goose_taps.py"), self.panel.args.bridge,
                    *taps, "--stop-file", str(flag), "--clock-metadata"]
+        if len(bridges) > 1:
+            command.extend(("--project", self.panel.args.project))
+            for bridge, node in bridges.items():
+                if bridge != self.panel.args.bridge:
+                    command.extend(("--additional-bridge", bridge, node))
         with (folder / "capture.pcapng").open("wb") as output, log.open("wb") as events:
             with subprocess.Popen(command, stdout=output, stderr=events) as process:
                 try:
@@ -305,7 +434,8 @@ class ScenarioRuns:
             return dict(target, log=f"/opt/goose-device/artifacts/logs/{experiment}/{device}/{target['run']}.log",
                         mac=nic.get("address"), interface=config["device"]["interface"],
                         image_id=remote_run(["docker", "inspect", "-f", "{{.Image}}", container]).strip(),
-                        binary_sha256=remote_run(["docker", "exec", container, "sha256sum", f"/proc/{pid}/exe"]).split()[0])
+                        binary_sha256=remote_run(["docker", "exec", container, "sha256sum", f"/proc/{pid}/exe"],
+                                                 timeout=30).split()[0])
         with ThreadPoolExecutor(max_workers=min(16, len(targets))) as pool:
             pending = {node: pool.submit(device, node, target) for node, target in targets.items()}
             manifests = {node: future.result() for node, future in pending.items()}
@@ -340,16 +470,128 @@ class ScenarioRuns:
                 clocks[tap] = target["container"]
         return clocks
 
-    def wait_execution(self, plan, devices, end_ns, capture, cancelled):
+    @staticmethod
+    def counter_snapshot(read):
+        snapshot = {"taps": {}}
+        try:
+            snapshot["boot_id"] = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except OSError:
+            snapshot["boot_id"] = None
+        wall_start = time.time_ns()
+        mono_start = time.monotonic_ns()
+        try:
+            snapshot["taps"] = read()
+        except (KeyError, OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+            snapshot.update(error=str(error), taps={})
+        snapshot["monotonic_ns"] = [mono_start, time.monotonic_ns()]
+        snapshot["observed_ns"] = [wall_start, time.time_ns()]
+        return snapshot
+
+    def tap_counters(self, taps):
+        def read():
+            result = {}
+            for row in json.loads(remote_run(["ip", "-j", "-s", "link", "show"])):
+                name = row["ifname"]
+                if name in taps:
+                    stats = row.get("stats64") or row.get("stats", {})
+                    counters = {"ifindex": row["ifindex"]}
+                    for direction in ("rx", "tx"):
+                        values = stats.get(direction, {})
+                        for field in ("bytes", "packets", "dropped"):
+                            counters[f"{direction}_{field}"] = values.get(field)
+                    result[name] = counters
+            return result
+
+        return self.counter_snapshot(read)
+
+    def boundary_counters(self, folder, subject, taps):
+        def read_qdiscs():
+            result = {}
+            for row in json.loads(remote_run(["tc", "-s", "-j", "qdisc", "show"])):
+                if row.get("dev") in taps:
+                    result.setdefault(row["dev"], []).append(row)
+            return result
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tc = pool.submit(self.counter_snapshot, read_qdiscs)
+            tap = self.tap_counters(taps)
+        write_json(folder / f"qos-{subject}-end.json", tc.result())
+        return tap
+
+    @staticmethod
+    def new_traffic_phases():
+        return {"format": "goose-traffic-phases/v1", "status": "unverified", "capture_tail_requested_ms": DRAIN_TAIL_MS}
+
+    def publication_targets(self, folder, devices):
+        source = (self.panel.args.root / "tools/device_control_client.py").read_text(encoding="utf-8")
+
+        def support(node, target):
+            config = json.loads((folder / f"{node}.config.json").read_text(encoding="utf-8"))
+            if config["publications"]:
+                reply = request(source, target, {"action": "get", "stream": config["publications"][0]["stream_id"]})
+                if reply.get("publications_quiesced") is not False:
+                    raise ValueError(f"{target['name']}: нужен рантайм GOOSE с управляемой остановкой публикаций.")
+                return True
+            return False
+
+        with ThreadPoolExecutor(max_workers=max(1, min(16, len(devices)))) as pool:
+            pending = {node: pool.submit(support, node, target) for node, target in devices.items()}
+            return source, {node: devices[node] for node, future in pending.items() if future.result()}
+
+    @staticmethod
+    def stop_active_traffic(source, publishers, stop_background, clock):
+        by_container = {container: clock["tap_clocks"][tap] for tap, container in clock["containers"].items()}
+
+        def quiesce(target):
+            before = time.monotonic_ns()
+            response = request(source, target, {"action": "quiesce_publications"})
+            after = time.monotonic_ns()
+            device_bounds = [response.get(key) for key in ("quiesce_before_ns", "quiesce_after_ns")]
+            if (response.get("publications_quiesced") is not True or response.get("run") != target["run"]
+                    or any(type(value) is not int for value in device_bounds)
+                    or not 0 < device_bounds[0] <= device_bounds[1]):
+                raise ValueError(f"{target['name']}: не подтверждена остановка GOOSE-публикаций.")
+            stop_bounds = [before, after]
+            if clock_info := by_container.get(target["container"]):
+                offset = clock_info["monotonic_offset_ns"] - clock["monotonic_offset_ns"]
+                stop_bounds = [stamp - offset for stamp in device_bounds]
+                if not (clock_info["boot_id"] == clock["boot_id"] and before <= stop_bounds[0] <= stop_bounds[1] <= after):
+                    raise ValueError(f"{target['name']}: часы остановки издателя не согласованы с часами ВМ.")
+            return {"run": target["run"], "host_request_bounds_mono_ns": [before, after],
+                    "host_stop_bounds_mono_ns": stop_bounds,
+                    "device_stop_bounds_mono_ns": device_bounds}
+
+        with ThreadPoolExecutor(max_workers=min(17, len(publishers) + 1)) as pool:
+            background = pool.submit(stop_background)
+            pending = {node: pool.submit(quiesce, target) for node, target in publishers.items()}
+            stops = {node: future.result() for node, future in pending.items()}
+            background_stop = background.result()
+        bounds = [stop["host_stop_bounds_mono_ns"] for stop in stops.values()]
+        if background_stop is not None:
+            bounds.append(background_stop)
+        if not bounds:
+            raise ValueError("Не найдены генераторы активной фазы сценария.")
+        before, wall, after = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+        return {"active_end_ns": wall + 1, "active_end_mono_ns": after,
+                "active_end_clock": {"mono_before_ns": before, "wall_ns": wall, "mono_after_ns": after},
+                "active_stop_bounds_mono_ns": [max(bound[index] for bound in bounds) for index in (0, 1)],
+                "publisher_stops": stops, "background_stop_bounds_mono_ns": background_stop}
+
+    def wait_execution(self, plan, devices, end_ns, capture, cancelled, journal):
         source = (self.panel.args.root / "tools/device_control_client.py").read_text(encoding="utf-8")
         pending = {}
+        confirmed = {}
         missing = False
         deadline = end_ns + 6_000_000_000
         try:
+            with journal.open(encoding="utf-8") as log:
+                prepared, = (r for r in map(json.loads, log) if r["event"] == "plan_ready" and r["id"] == plan)
             for node, target in devices.items():
                 wait_seconds = max(1, (deadline - time.monotonic_ns()) / 1e9)
+                expected = [[step["stream"], step["deadline_ns"]] for step in prepared["actions"][node]]
                 pending[node] = subprocess.Popen(["docker", "exec", target["container"], "python3", "-c",
-                                                  WATCH_PLAN, target["log"], plan, str(wait_seconds)],
+                                                  WATCH_PLAN, target["log"], plan, target["run"], str(wait_seconds),
+                                                  json.dumps(expected, separators=(",", ":"))],
                                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             while pending or missing:
                 self.check_cancelled(cancelled)
@@ -365,9 +607,24 @@ class ScenarioRuns:
                     del pending[node]
                     if watcher.returncode or not result.strip():
                         missing = True
-                    elif result.strip() != "completed":
-                        raise ValueError(f"{devices[node]['name']}: устройство отклонило действие сценария.")
+                    else:
+                        record = json.loads(result)
+                        if record["status"] != "completed":
+                            raise ValueError(f"{devices[node]['name']}: устройство отклонило действие сценария.")
+                        if record["verified"]:
+                            confirmed[node] = record
                 cancelled.wait(0.25)
+            # A later no_change decision does not restart the tail of an actual change.
+            if len(confirmed) == len(devices):
+                for key, anchor_source in (("last_applied", "last_applied"), ("last_decision", "last_no_change_decision")):
+                    anchors = [(row[key][0] - prepared["offsets_ns"][node], node, row[key][1])
+                               for node, row in confirmed.items() if row[key] is not None]
+                    if anchors:
+                        stamp, node, step = max(anchors)
+                        if 0 < stamp <= time.monotonic_ns():
+                            return dict(source=anchor_source, anchor_mono_ns=stamp, node=node, step=step)
+                        break
+            return dict(source="watcher_fallback", anchor_mono_ns=time.monotonic_ns())
         except Exception:
             with ThreadPoolExecutor(max_workers=min(16, len(devices))) as pool:
                 futures = [pool.submit(request, source, target, {"action": "cancel", "id": plan})
@@ -384,8 +641,76 @@ class ScenarioRuns:
                     watcher.kill()
                 watcher.communicate()
 
-    def run(self, item, cancelled):
+    def wait_capture_tail(self, clock_log, tail, capture, cancelled):
+        # Wait for the collector's lower monotonic bound on its committed batch timestamp.
+        # A slow writer can still be serializing an older batch when the host reaches the deadline.
+        target = tail["deadline_mono_ns"]
+        timeout = max(time.monotonic_ns(), target) + 3 * TICK_S * 1_000_000_000
+        try:
+            host = json.loads(clock_log.with_name("clock-before.json").read_text(encoding="utf-8"))
+            capture_offset = None
+            with clock_log.open(encoding="utf-8") as log:
+                while True:
+                    self.check_cancelled(cancelled)
+                    if capture.poll() is not None:
+                        raise ValueError("Захват OVS прервался во время хвоста записи.")
+                    offset = log.tell()
+                    line = log.readline()
+                    if line.endswith("\n"):
+                        if not line.lstrip().startswith("{"):
+                            continue
+                        event = json.loads(line)
+                        if event.get("event") == "capture_started":
+                            if event["boot_id"] != host["boot_id"]:
+                                raise ValueError("Монотонные часы сборщика и сценария относятся к разным загрузкам.")
+                            capture_offset = monotonic_offset(event["timens_offsets"]) - host["monotonic_offset_ns"]
+                        elif event.get("event") == "capture_batch":
+                            if capture_offset is None:
+                                raise ValueError("Не подтверждена шкала часов сборщика.")
+                            if event["clock_step"] or event["capture_gap"]:
+                                raise ValueError("Захват прервался на границе хвоста записи.")
+                            stamp = event["before_wall_ns"] - capture_offset
+                            if stamp >= target:
+                                tail["observed_end_mono_ns"] = stamp
+                                return
+                        continue
+                    log.seek(offset)
+                    if time.monotonic_ns() >= timeout:
+                        raise ValueError("Сборщик не подтвердил необходимую границу записи.")
+                    cancelled.wait(0.25)
+        except Exception:
+            tail["status"] = "interrupted"
+            raise
+
+    @staticmethod
+    def verify_capture_tail(tail, timing):
+        """Confirm the anchor against the archived plan and device logs, including watcher fallback."""
+        end = tail.get("observed_end_mono_ns")
+        if end is None:
+            return
+        tail["status"] = "unverified"
+        if not timing or timing.get("status") != "complete":
+            return
+        applied, decisions = [], []
+        for group in timing["groups"]:
+            due = group["host_deadline_ns"]
+            for step in group["steps"]:
+                decisions.append((due + step["decision_lateness_ns"], step["node"], step["step"]))
+                if step["status"] == "applied":
+                    applied.append((due + step["apply_lateness_ns"][1], step["node"], step["step"]))
+        if not decisions:
+            return
+        stamp, node, step = max(applied or decisions)
+        deadline = stamp + tail["seconds"] * 1_000_000_000
+        if tail["source"] == "watcher_fallback":
+            tail["fallback_wait_from_mono_ns"] = tail["anchor_mono_ns"]
+        tail.update(source="last_applied" if applied else "last_no_change_decision",
+                    anchor_mono_ns=stamp, deadline_mono_ns=deadline, node=node, step=step,
+                    duration_lower_bound_ns=end - stamp, status="verified" if end >= deadline else "unverified")
+
+    def run(self, item, cancelled, bridges, guard):
         folder = self.root / item["id"]
+        timing_report = None
         error = None
         status = "failed"
         devices = {}
@@ -394,11 +719,17 @@ class ScenarioRuns:
         project_listener = ExitStack()
         sampling_stop = Event()
         sampler = None
+        qos_before = None
+        counters_before = None
+        counters_active = None
+        counters_drain = None
+        capture_completed = False
         resource_sampler = Thread(target=sample_vm_resources, args=(folder / VM_RESOURCE_SAMPLES, sampling_stop),
                                   daemon=True)
         resource_sampler.start()
         engaged = False
         manual = item.get("mode") == "manual"
+        phases = None if manual else self.new_traffic_phases()
         try:
             self.check_cancelled(cancelled)
             base = f"{self.panel.args.gns3}/v2/projects/{self.panel.args.project}"
@@ -406,7 +737,7 @@ class ScenarioRuns:
             if not stream.readline(65536):
                 raise ValueError("GNS3 не подтвердил подписку на уведомления проекта.")
             if self.panel.controller("", "GET", None)["status"] != "opened":
-                self.panel.controller("open", "POST", {})
+                raise ValueError("Выбранный проект закрыт после проверки изоляции.")
             if not manual:
                 engaged = True
                 self.stop_nodes()
@@ -414,24 +745,58 @@ class ScenarioRuns:
                 self.panel.controller("nodes/start", "POST", {})
             ready = self.ready(cancelled, manual)
             devices = self.snapshot(folder, ready)
+            if not manual:
+                client_source, publishers = self.publication_targets(folder, devices)
             nodes = self.panel.request("nodes")
-            mappings = self.panel.switch_mappings(nodes)
+            if self.panel.scenario_bridges(nodes) != bridges:
+                raise ValueError("Состав OVS проекта изменился после начала прогона.")
+            ovs_bridges, tap_bridges = self.panel.scenario_ports(nodes, bridges)
+            capture_taps = sorted(tap_bridges)
+            mappings = {end: tap for end, tap in self.panel.switch_mappings(nodes).items() if tap in tap_bridges}
             links = self.panel.request("links")
             topology = {
                 "project_id": self.panel.args.project,
                 "nodes": [{key: node[key] for key in ("node_id", "name", "node_type", "x", "y")} for node in nodes],
-                "links": [{"link_id": link["link_id"], "nodes": link["nodes"],
+                "links": [{"link_id": link["link_id"], "nodes": link["nodes"], "suspend": link.get("suspend", False),
                            "tap": self.panel.switch_end(link, mappings)[1]} for link in links],
             }
-            write_json(folder / "topology.json", topology)
-            write_json(folder / "ovs.json", asdict(read_bridge(self.panel.args.bridge)))
-            self.snapshot_qos(folder / "qos-before.json", item)
+            ovs_snapshot = asdict(ovs_bridges[self.panel.args.bridge])
+            kernel = self.panel.kernel_link(nodes, bridges)
+            if kernel:
+                topology["interbridge_transport"] = {"kind": "linux_veth", **kernel}
+            elif aliases := visual_ports(self.panel.args.project):
+                topology["interbridge_transport"] = {"kind": "linux_veth", "visual_hub": "Hub-transit",
+                                                      "disabled_tap_to_veth": aliases}
+            if len(ovs_bridges) > 1:
+                ovs_snapshot["bridges"] = {bridge: asdict(snapshot) for bridge, snapshot in ovs_bridges.items()}
+                ovs_snapshot["config"]["ports"] = {
+                    tap: ovs_bridges[bridge].config["ports"][tap] for tap, bridge in tap_bridges.items()}
+            write_json(folder / "ovs.json", ovs_snapshot)
+            qos_before = self.snapshot_qos(folder / "qos-before.json", item, bridges)
             delays = self.panel.artificial_delays()
             write_json(folder / "delay-check.json", {"before": delays})
             if delays:
                 raise ValueError("При запуске обнаружена добавленная задержка: " + ", ".join(delays))
             clock_targets = self.clock_targets(devices)
-            write_json(folder / "clock-before.json", clock_snapshot(clock_targets))
+            if not clock_targets.keys() <= tap_bridges.keys():
+                raise ValueError("В схеме есть устройства с TAP за пределами зарегистрированных мостов проекта.")
+            initial_clock = clock_snapshot(clock_targets)
+            write_json(folder / "clock-before.json", initial_clock)
+            if phases is not None:
+                phases["boot_id"] = initial_clock["boot_id"]
+                write_json(folder / TRAFFIC_PHASES, phases)
+            counter_taps = set(capture_taps)
+            counters_before = self.tap_counters(counter_taps)
+            if len(bridges) > 1:
+                link_ids = {link["tap"]: link["link_id"] for link in topology["links"] if link["tap"]}
+                if kernel:
+                    link_ids.update({end["tap"]: kernel["id"] for end in kernel["ends"]})
+                topology["capture_points"] = [
+                    {"tap": tap, "bridge": tap_bridges[tap], "link_id": link_ids.get(tap), "section": 0,
+                     "interface_id": index, "ifindex": counters_before["taps"].get(tap, {}).get("ifindex"),
+                     "boot_id": counters_before["boot_id"]}
+                    for index, tap in enumerate(capture_taps)]
+            write_json(folder / "topology.json", topology)
             if manual:
                 if not clock_targets:
                     raise ValueError("У работающих GOOSE-устройств нет подтверждённой привязки к TAP.")
@@ -444,8 +809,11 @@ class ScenarioRuns:
                 (folder / CONFIG_EPOCHS).touch()
                 self.manual_runtimes = dict(ready)
             self.update(item, "preparing")
-            with self.capture(folder, cancelled) as capture, traffic_stream(
-                    folder, item.get("traffic"), devices, clock_targets, cancelled):
+            guard.checkpoint("capture-ready")
+            with self.capture(folder, cancelled, capture_taps, bridges) as capture, traffic_stream(
+                    folder, item.get("traffic"), devices, clock_targets, cancelled, project=self.panel.args.project,
+                    nodes=nodes, links=topology["links"],
+                    qos=qos_before.get("port_status", {})) as stop_background:
                 sampler = Thread(target=self.panel.record_run_rates, args=(sampling_stop, topology["links"]), daemon=True)
                 sampler.start()
                 if manual:
@@ -471,12 +839,37 @@ class ScenarioRuns:
                                            check_targets=False, journal=folder / "plan.jsonl", lead_ms=15000)
                     plan, start, _ = stage(opts, resolved=resolved, cancelled=cancelled)
                     self.update(item, "running")
-                    self.wait_execution(plan, {node: devices[node] for node in armed},
-                                        start + actions[-1].at_ms * 1_000_000, capture, cancelled)
-                    cancelled.wait(1)
+                    anchor = self.wait_execution(plan, {node: devices[node] for node in armed},
+                                                 start + actions[-1].at_ms * 1_000_000, capture, cancelled, opts.journal)
+                    tail = dict(anchor, seconds=CAPTURE_TAIL_S, status="recording",
+                                deadline_mono_ns=anchor["anchor_mono_ns"] + CAPTURE_TAIL_S * 1_000_000_000)
+                    clock_log = folder / "capture-clock.jsonl"
+                    item = self.update(item, "running", phase="active_tail", capture_tail=tail,
+                                       capture_tail_requested_ms=DRAIN_TAIL_MS)
+                    self.wait_capture_tail(clock_log, tail, capture, cancelled)
                     self.check_cancelled(cancelled)
+                    item = self.update(item, "running", phase="quiescing")
+                    phases.update(self.stop_active_traffic(client_source, publishers, stop_background, initial_clock))
+                    phases["drain_deadline_mono_ns"] = phases["active_end_mono_ns"] + DRAIN_TAIL_MS * 1_000_000
+                    counters_active = self.boundary_counters(folder, "active", counter_taps)
+                    item = self.update(item, "running", phase="draining", traffic_phases=phases)
+                    write_json(folder / TRAFFIC_PHASES, phases)
+                    drain = {"status": "recording", "deadline_mono_ns": phases["drain_deadline_mono_ns"]}
+                    self.wait_capture_tail(clock_log, drain, capture, cancelled)
+                    phases["drain_observed_end_mono_ns"] = drain["observed_end_mono_ns"]
+                    self.check_cancelled(cancelled)
+            capture_completed = True
             sampling_stop.set()
+            if phases is not None:
+                counters_drain = self.boundary_counters(folder, "drain", counter_taps)
+                finished = json.loads(clock_log.read_bytes().splitlines()[-1])
+                capture_end = finished["end_ns"]
+                if not finished["start_ns"] < phases["active_end_ns"] < capture_end:
+                    raise ValueError("Граница активного трафика находится вне подтверждённого захвата.")
+                phases.update(status="verified", capture_end_ns=capture_end,
+                              drain_duration_lower_bound_ns=phases["drain_observed_end_mono_ns"] - phases["active_end_mono_ns"])
             write_json(folder / "clock-after.json", clock_snapshot(clock_targets))
+            guard.checkpoint("capture-end")
             if manual:
                 changes = read_manual_actions(folder / MANUAL_JOURNAL)
                 touched = [row for row in changes if row.get("runtime_touched")]
@@ -512,6 +905,19 @@ class ScenarioRuns:
             logging.warning("scenario run %s: %s", item["id"], error)
         finally:
             sampling_stop.set()
+            if counters_before is not None:
+                try:
+                    snapshots = {"before": counters_before}
+                    if manual:
+                        snapshots["after"] = self.tap_counters(counter_taps)
+                    else:
+                        if counters_active is not None:
+                            snapshots["after"] = counters_active
+                        if counters_drain is not None:
+                            snapshots["drain_after"] = counters_drain
+                    write_json(folder / "tap-counters.json", snapshots)
+                except OSError as failure:
+                    logging.warning("TAP counters %s: %s", item["id"], failure)
             if sampler is not None:
                 sampler.join(timeout=7)
             resource_sampler.join(timeout=2)
@@ -520,8 +926,17 @@ class ScenarioRuns:
                     write_json(folder / VM_RESOURCES, resources)
             except (OSError, ValueError, KeyError) as failure:
                 logging.warning("VM resource summary %s: %s", item["id"], failure)
-            if (folder / "qos-before.json").is_file():
-                self.snapshot_qos(folder / "qos-after.json", item)
+            if qos_before is not None:
+                try:
+                    qos_after = self.snapshot_qos(folder / "qos-after.json", item, bridges)
+                    before_states = {name: port.get("state_revision") for name, port in qos_before.get("port_status", {}).items()}
+                    after_states = {name: port.get("state_revision") for name, port in qos_after.get("port_status", {}).items()}
+                    if qos_before["revision"] != qos_after["revision"] or before_states != after_states:
+                        raise ValueError("Конфигурация QoS или экземпляр TAP изменились во время прогона.")
+                except (KeyError, OSError, ValueError, subprocess.SubprocessError) as failure:
+                    error = f"{error} / {failure}" if error else str(failure)
+                    if status == "completed":
+                        status = "failed"
             capture_log = folder / "capture-clock.jsonl"
             if capture_log.is_file() and not (folder / "clock-after.json").is_file():
                 try:
@@ -539,10 +954,10 @@ class ScenarioRuns:
                         for node, update in epoch["updates"].items() if update["target"]["run"]
                     })
                 if armed and (folder / "plan.jsonl").is_file():
-                    report = analyze(folder / "plan.jsonl", {node: logs[node] for node in armed})
-                    verdict = deadline_verdict(report, item["deadlines"])
-                    report.update(deadlines=item["deadlines"], deadline_result=verdict)
-                    write_json(folder / "timing.json", report)
+                    timing_report = analyze(folder / "plan.jsonl", {node: logs[node] for node in armed})
+                    verdict = deadline_verdict(timing_report, item["deadlines"])
+                    timing_report.update(deadlines=item["deadlines"], deadline_result=verdict)
+                    write_json(folder / "timing.json", timing_report)
                     item["deadline_result"] = verdict
             except Exception as failure:
                 error = f"{error} / {failure}" if error else str(failure)
@@ -557,33 +972,71 @@ class ScenarioRuns:
                 status = "failed"
             finally:
                 project_listener.close()
+            if not manual:
+                if tail := item.get("capture_tail"):
+                    if capture_completed:
+                        self.verify_capture_tail(tail, timing_report)
+                    elif tail["status"] == "recording":
+                        tail["status"] = "interrupted"
+                    if status == "completed" and tail["status"] != "verified":
+                        status = "failed"
+                        error = "Не подтверждены 30 секунд записи после последнего действия сценария."
+                if phases["status"] != "verified" and ("active_end_ns" in phases or cancelled.is_set()):
+                    phases["status"] = "interrupted"
+                item["traffic_phases"] = phases
+                try:
+                    write_json(folder / TRAFFIC_PHASES, phases)
+                except OSError as failure:
+                    phases["status"] = "unverified"
+                    error = f"{error} / {failure}" if error else str(failure)
+                    if status == "completed":
+                        status = "failed"
+                item["mandatory_checks"] = mandatory_checks(timing_report, None)
             if (folder / "capture.pcapng").is_file():
                 try:
                     self.update(item, "analyzing")
-                    write_json(folder / "delivery.json", delivery(folder, item["id"]))
+                    delivery_report = delivery(folder, item["id"])
+                    write_json(folder / "delivery.json", delivery_report)
+                    if not manual:
+                        item["mandatory_checks"] = delivery_report["mandatory_checks"]
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as failure:
                     logging.warning("scenario delivery %s: %s", item["id"], failure)
-            self.finalize(item, status, error)
+        return item, status, error
 
-    def snapshot_qos(self, path, item):
-        try:
-            bridge = self.panel.args.bridge
-            qos = read_qos(bridge, counters=True).public
-            write_json(path, qos)
-            conditions = {"delivery_wait_ms": effective(WAIT_MS, "lab_assumption")}
-            for key in ("traffic", "deadlines"):
-                if item.get(key) is not None:
-                    conditions[key] = effective(item[key], "scenario_configuration")
-            write_json(path.with_name(path.name.replace("qos-", "switch-model-")),
-                       switch_snapshot(bridge, qos, conditions))
-        except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
-            logging.warning("scenario QoS snapshot %s: %s", path.name, error)
+    def snapshot_qos(self, path, item, bridges):
+        bridge = self.panel.args.bridge
+        snapshots = {name: read_qos(name, counters=True).public for name in bridges}
+        qos = snapshots[bridge]
+        conditions = {"delivery_wait_ms": effective(WAIT_MS, "lab_assumption")}
+        for key in ("traffic", "deadlines"):
+            if item.get(key) is not None:
+                conditions[key] = effective(item[key], "scenario_configuration")
+        model = switch_snapshot(bridge, qos, conditions)
+        if len(snapshots) > 1:
+            revisions = {name: snapshot["revision"] for name, snapshot in snapshots.items()}
+            qos = {**qos, "bridges": snapshots, "revision": revisions}
+            for key in ("port_configs", "port_status", "setting_sources"):
+                qos[key] = {tap: data for snapshot in snapshots.values() for tap, data in snapshot.get(key, {}).items()}
+            model["bridges"] = {name: switch_snapshot(name, snapshot, conditions)
+                                for name, snapshot in snapshots.items()}
+        write_json(path, qos)
+        write_json(path.with_name(path.name.replace("qos-", "switch-model-")), model)
+        for snapshot in snapshots.values():
+            require_verified(snapshot)
+        return qos
 
     def finalize(self, item, status, error):
         if item.get("mode") == "scenario":
-            item = dict(item)
+            item = dict(item, execution_status=status)
+            if "mandatory_checks" not in item:
+                item["mandatory_checks"] = mandatory_checks(None, None)
             item.setdefault("deadline_result", {"status": "unverified", "violations": []})
-            if status == "completed" and item["deadline_result"]["status"] != "verified":
+            if status == "completed" and item["mandatory_checks"]["status"] != "passed":
+                status = "failed"
+                error = ("Нарушены обязательные пределы времени."
+                         if item["mandatory_checks"]["status"] == "failed"
+                         else "Недостаточно данных для обязательных проверок времени.")
+            elif status == "completed" and item["deadline_result"]["status"] != "verified":
                 status = "failed"
                 error = ("Превышены заданные пределы жёсткого реального времени."
                          if item["deadline_result"]["status"] == "violated"
@@ -609,4 +1062,12 @@ class ScenarioRuns:
             result.update(status="failed", error=f"Архив не сформирован: {failure}", archive=False)
         finally:
             temporary.unlink(missing_ok=True)
+        if result["archive"] and (folder / "capture.pcapng").is_file():
+            try:
+                compact = self.root / "compact" / item["id"]
+                export_compact(folder, compact)
+                result["compact_folder"] = compact.relative_to(self.root).as_posix()
+            except (OSError, KeyError, ValueError, TypeError) as failure:
+                result["compact_error"] = str(failure)
+                logging.warning("compact scenario %s: %s", item["id"], failure)
         write_json(folder / "status.json", result)

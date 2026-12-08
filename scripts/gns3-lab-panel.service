@@ -9,7 +9,7 @@ User=gns3
 StateDirectory=gns3-lab-panel
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/home/gns3/.venv/gns3server-venv/bin/python /opt/gns3-lab-panel/tools/lab_panel.py --root /opt/gns3-lab-panel --state /var/lib/gns3-lab-panel --project a9d5f2a0-8e87-4b2e-b6a3-e8cd5470c6f5 --ovs-node a1138eed-ff91-46fd-a4ba-6b5da60850a7
+ExecStart=/home/gns3/.venv/gns3server-venv/bin/python /opt/gns3-lab-panel/tools/lab_panel.py --root /opt/gns3-lab-panel --state /var/lib/gns3-lab-panel
 Restart=on-failure
 RestartSec=3
 

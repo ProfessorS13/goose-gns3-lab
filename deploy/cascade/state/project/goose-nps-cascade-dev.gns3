@@ -1,0 +1,423 @@
+{
+  "auto_close": false,
+  "auto_open": false,
+  "auto_start": false,
+  "drawing_grid_size": 25,
+  "grid_size": 75,
+  "name": "goose-nps-cascade-dev",
+  "project_id": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d",
+  "revision": 9,
+  "scene_height": 1000,
+  "scene_width": 2000,
+  "show_grid": false,
+  "show_interface_labels": true,
+  "show_layers": false,
+  "snap_to_grid": false,
+  "supplier": null,
+  "topology": {
+    "computes": [],
+    "drawings": [],
+    "links": [
+      {
+        "filters": {},
+        "link_id": "2c4208bd-4a41-4e33-9ca4-d75ccc86e816",
+        "link_style": {},
+        "nodes": [
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "595ddad9-164e-5ebf-ae69-1f0371bbee51",
+            "port_number": 0
+          },
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "8cef3469-dcea-4559-a31b-c876b743ee1c",
+            "port_number": 0
+          }
+        ],
+        "suspend": false
+      },
+      {
+        "filters": {},
+        "link_id": "de9ef966-7641-4fb3-b5a1-1d42eb39cf5b",
+        "link_style": {},
+        "nodes": [
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/1"
+            },
+            "node_id": "595ddad9-164e-5ebf-ae69-1f0371bbee51",
+            "port_number": 1
+          },
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "f192c0a1-87e1-490f-a74c-97f5557b9cbb",
+            "port_number": 0
+          }
+        ],
+        "suspend": false
+      },
+      {
+        "filters": {},
+        "link_id": "1bb8f6a8-f5ad-499e-8073-308f87ff2b8d",
+        "link_style": {},
+        "nodes": [
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+            "port_number": 0
+          },
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "6bfcd61c-616e-4798-b495-cac8811b1507",
+            "port_number": 0
+          }
+        ],
+        "suspend": false
+      },
+      {
+        "filters": {},
+        "link_id": "eedc9c45-b1f9-4b63-9410-ff42e2f7576c",
+        "link_style": {},
+        "nodes": [
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/1"
+            },
+            "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+            "port_number": 1
+          },
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "c1badec8-bb91-471c-9720-f05ebca9e6fe",
+            "port_number": 0
+          }
+        ],
+        "suspend": false
+      },
+      {
+        "filters": {},
+        "link_id": "3a169d1d-2f19-41fd-b3cb-a20937dfd8a2",
+        "link_style": {},
+        "nodes": [
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/3"
+            },
+            "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+            "port_number": 3
+          },
+          {
+            "adapter_number": 0,
+            "label": {
+              "style": "font-family: TypeWriter;font-size: 10.0;font-weight: bold;fill: #000000;fill-opacity: 1.0;",
+              "text": "0/0"
+            },
+            "node_id": "d0856fa4-e36c-59c0-be2b-52e880abe424",
+            "port_number": 0
+          }
+        ],
+        "suspend": false
+      }
+    ],
+    "nodes": [
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "none",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 32,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "OVS",
+          "x": null,
+          "y": -26
+        },
+        "locked": false,
+        "name": "OVS",
+        "node_id": "595ddad9-164e-5ebf-ae69-1f0371bbee51",
+        "node_type": "cloud",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "ports_mapping": [
+            {
+              "interface": "tap-0cb5c3a12e0",
+              "name": "tap-0cb5c3a12e0",
+              "port_number": 0,
+              "type": "tap"
+            },
+            {
+              "interface": "tap-0cb5c3a12e1",
+              "name": "tap-0cb5c3a12e1",
+              "port_number": 1,
+              "type": "tap"
+            }
+          ]
+        },
+        "symbol": ":/symbols/classic/ethernet_switch.svg",
+        "template_id": null,
+        "width": 72,
+        "x": -245,
+        "y": 0,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "none",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 32,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "OVS-far",
+          "x": null,
+          "y": -26
+        },
+        "locked": false,
+        "name": "OVS-far",
+        "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+        "node_type": "cloud",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "ports_mapping": [
+            {
+              "interface": "tap-s5e9197f500",
+              "name": "Порт 1",
+              "port_number": 0,
+              "type": "tap"
+            },
+            {
+              "interface": "tap-s5e9197f501",
+              "name": "Порт 2",
+              "port_number": 1,
+              "type": "tap"
+            },
+            {
+              "interface": "tap-bg-cascade",
+              "name": "tap-bg-cascade",
+              "port_number": 3,
+              "type": "tap"
+            }
+          ]
+        },
+        "symbol": ":/symbols/classic/ethernet_switch.svg",
+        "template_id": null,
+        "width": 72,
+        "x": 244,
+        "y": 0,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "telnet",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 54,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "kc-01",
+          "x": null,
+          "y": -37
+        },
+        "locked": false,
+        "name": "kc-01",
+        "node_id": "6bfcd61c-616e-4798-b495-cac8811b1507",
+        "node_type": "docker",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "adapters": 1,
+          "image": "goose-device:0.3.2-live.2",
+          "mac_address": "02:42:fc:d6:1c:00",
+          "start_command": "/bin/bash"
+        },
+        "symbol": "goose-plc.svg",
+        "template_id": null,
+        "width": 64,
+        "x": 455,
+        "y": -105,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "telnet",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 54,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "uso-01",
+          "x": null,
+          "y": -37
+        },
+        "locked": false,
+        "name": "uso-01",
+        "node_id": "8cef3469-dcea-4559-a31b-c876b743ee1c",
+        "node_type": "docker",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "adapters": 1,
+          "image": "goose-device:0.3.2-live.2",
+          "mac_address": "02:42:ef:34:69:00",
+          "start_command": "/bin/bash"
+        },
+        "symbol": "goose-plc.svg",
+        "template_id": null,
+        "width": 64,
+        "x": -456,
+        "y": -105,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "telnet",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 54,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "uso-02",
+          "x": null,
+          "y": -37
+        },
+        "locked": false,
+        "name": "uso-02",
+        "node_id": "f192c0a1-87e1-490f-a74c-97f5557b9cbb",
+        "node_type": "docker",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "adapters": 1,
+          "image": "goose-device:0.3.2-live.2",
+          "mac_address": "02:42:92:c0:a1:00",
+          "start_command": "/bin/bash"
+        },
+        "symbol": "goose-plc.svg",
+        "template_id": null,
+        "width": 64,
+        "x": -455,
+        "y": 105,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "telnet",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 54,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "uso-03",
+          "x": null,
+          "y": -37
+        },
+        "locked": false,
+        "name": "uso-03",
+        "node_id": "c1badec8-bb91-471c-9720-f05ebca9e6fe",
+        "node_type": "docker",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "adapters": 1,
+          "image": "goose-device:0.3.2-live.2",
+          "mac_address": "02:42:ba:de:c8:00",
+          "start_command": "/bin/bash"
+        },
+        "symbol": "goose-plc.svg",
+        "template_id": null,
+        "width": 64,
+        "x": 465,
+        "y": 80,
+        "z": 1
+      },
+      {
+        "compute_id": "local",
+        "console": null,
+        "console_auto_start": false,
+        "console_type": "telnet",
+        "custom_adapters": [],
+        "first_port_name": null,
+        "height": 59,
+        "label": {
+          "rotation": 0,
+          "style": null,
+          "text": "bg-01",
+          "x": null,
+          "y": -40
+        },
+        "locked": false,
+        "name": "bg-01",
+        "node_id": "d0856fa4-e36c-59c0-be2b-52e880abe424",
+        "node_type": "docker",
+        "port_name_format": "Ethernet{0}",
+        "port_segment_size": 0,
+        "properties": {
+          "adapters": 1,
+          "image": "goose-lab-background:step3",
+          "mac_address": "02:42:85:6f:a4:00",
+          "start_command": "/bin/sleep infinity"
+        },
+        "symbol": ":/symbols/classic/pc.svg",
+        "template_id": null,
+        "width": 65,
+        "x": 405,
+        "y": 168,
+        "z": 1
+      }
+    ]
+  },
+  "type": "topology",
+  "variables": null,
+  "version": "2.2.61",
+  "zoom": 100
+}

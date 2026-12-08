@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "name": "05 Карта PCP для 4 очередей · 5 Мбит/с",
+  "ports": [
+    {
+      "label": "УСО-1",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": {
+        "backend": "tc-ets",
+        "limit_kbps": 5000,
+        "queue_limits": [
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          },
+          {
+            "unit": "bytes",
+            "limit": 16384
+          }
+        ],
+        "strict_bands": 4,
+        "ets_quanta_bytes": [],
+        "pcp_to_queue": [
+          2,
+          3,
+          3,
+          2,
+          1,
+          1,
+          0,
+          0
+        ],
+        "default_queue": 2,
+        "untagged_goose_queue": null,
+        "tagged_goose_queue": null
+      },
+      "qos_sources": {"buffer_source": "lab_assumption", "pcp_source": "manual_override"}
+    },
+    {
+      "label": "УСО-2",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "УСО-3",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "КЦ",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    },
+    {
+      "label": "Фон",
+      "settings": {"mode": "trunk", "tag": null, "trunks": [100], "priority_tags": "never", "rate": 0, "burst": 0},
+      "qos": null
+    }
+  ],
+  "mirror": null
+}

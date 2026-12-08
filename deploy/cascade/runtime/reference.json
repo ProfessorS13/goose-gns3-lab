@@ -1,0 +1,10 @@
+{
+  "reference_git": "c57aa8ff893ad13d9abc838fdf97228a703a6a43",
+  "platform": "linux/amd64",
+  "project_id": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d",
+  "reference_device_elf_sha256": "c12b6aeff6946f53036a451adf32ea387ae88d04c94a465a8530da6bcec4c640",
+  "reference_device_image_id": "sha256:33251db4e5e870da933ef10b51d8ff560273794b99fac32355acc7e991d9292c",
+  "reference_background_image_id": "sha256:baf1bbea8fb4e3bca4aa36a9f3f9ba015c99ba198f40098c179bc0b4c217a457",
+  "background_elf_sha256": "c05a041c67f0828b663098cbcc93989fbab4aa3bb010578f53b1db8574ba6596",
+  "libiec61850_commit": "6e265c54af66ea686453b6d31c4dcce1cf7ad2bd"
+}

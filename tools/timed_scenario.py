@@ -15,6 +15,8 @@ from uuid import UUID, uuid4
 
 from device_control_client import MAX_CONTROL_REQUEST_BYTES
 from live_link_probe import ACTIVE_RUN_CODE, discover_container, remote_run
+from mandatory_checks import DEFAULT_DEADLINES_US, deadline_verdict, validate_deadlines
+import measurement_qos
 from reconcile_goose_capture import assignments, clock_snapshot
 from run_scenario import materialize_values, read_scenario, validate_values
 
@@ -121,6 +123,19 @@ def stage(args, *, resolved=None, cancelled=None):
         project_id, actions, targets = resolve_project(args.gns3, args.project, actions)
     else:
         targets = load_targets(args.target)
+    if resolved is None and not args.check_targets:
+        # A panel-managed run already passed the same gate under its measurement lease.
+        if project_id:
+            measurement_qos.require_matrix(project_id)
+        else:
+            containers = [row["container"] for row in targets.values()]
+            names = remote_run(["docker", "inspect", "--format", "{{.Name}}", *containers]).splitlines()
+            owners = [name.rsplit(".", 1)[-1] if name.startswith("/GNS3.") else None for name in names]
+            audited = set(owners).intersection(measurement_qos.PORTS)
+            if audited:
+                if len(names) != len(containers) or set(owners) != audited or len(audited) != 1:
+                    raise ValueError("Цели сценария принадлежат разным проектам.")
+                measurement_qos.require_matrix(next(iter(audited)))
     if {item.node for item in actions} != set(targets):
         raise ValueError("Supply exactly one target for each scenario node.")
     if args.check_targets:
@@ -325,44 +340,6 @@ def analyze(journal, logs):
     complete = all(row["complete"] for row in summary) and all(state == "completed" for state in devices.values())
     return dict(report, device_logs=provenance, device_statuses=devices,
                 status="complete" if complete else "incomplete", groups=summary)
-
-
-DEFAULT_DEADLINES_US = {"max_late_us": 1000, "max_skew_us": 1000}
-
-
-def validate_deadlines(profile):
-    if profile is None:
-        return dict(DEFAULT_DEADLINES_US)
-    if (not isinstance(profile, dict) or profile.keys() != DEFAULT_DEADLINES_US.keys()
-            or any(type(value) is not int or not 1 <= value <= 1_000_000 for value in profile.values())):
-        raise ValueError("Задайте пределы опоздания и разброса целыми числами от 1 до 1000000 мкс.")
-    return dict(profile)
-
-
-def deadline_verdict(report, profile):
-    failures = []
-    if report["status"] != "complete" or not report["groups"]:
-        return {"status": "unverified", "violations": failures}
-    worst_lateness = 0
-    worst_skew = None
-    for group in report["groups"]:
-        deadline = group["host_deadline_ns"]
-        for step in group["steps"]:
-            measured = (step["decision_lateness_ns"] if step["status"] == "no_change"
-                        else step["apply_lateness_ns"][1])
-            worst_lateness = max(worst_lateness, measured)
-            if measured > profile["max_late_us"] * 1_000:
-                failures.append({"kind": "lateness", "deadline_ns": deadline, "node": step["node"],
-                                 "stream": step["stream"], "step": step["step"], "measured_ns": measured,
-                                 "limit_us": profile["max_late_us"]})
-        span = group["apply_span_ns"]
-        if span is not None:
-            worst_skew = max(worst_skew or 0, span[1])
-            if span[1] > profile["max_skew_us"] * 1_000:
-                failures.append({"kind": "skew", "deadline_ns": deadline, "measured_ns": span[1],
-                                 "limit_us": profile["max_skew_us"]})
-    return {"status": "violated" if failures else "verified", "violations": failures,
-            "worst_lateness_ns": worst_lateness, "worst_skew_ns": worst_skew}
 
 
 def main():

@@ -17,9 +17,12 @@ import webbrowser
 from zipfile import BadZipFile
 
 from lab_metrics import VM_RESOURCES
+from dataset_summary import ASDR_METHOD
+from mandatory_checks import TAP_METHOD, mandatory_checks
 
 from scenario_delivery import (FORMAT, MANUAL_JOURNAL, TT6_METHOD, WAIT_MS, attachments, compare_reports, delivery,
-                               device_observations, offset, open_archive, read_json, read_manual_actions)
+                               device_observations, link_utilization, offset, open_archive, optional_snapshot,
+                               read_json, read_manual_actions)
 
 
 PAGES = {"/": "Обзор", "/network": "Схема", "/devices": "Устройства", "/flows": "Потоки",
@@ -39,6 +42,31 @@ def milliseconds(ns):
 
 def number(value):
     return "—" if value is None else f"{value:.3f}".rstrip("0").rstrip(".")
+
+
+def delivery_share(count, eligible, ratio):
+    if count is None or not eligible or ratio is None:
+        return "—"
+    return f"{count} / {eligible} · {number(100 * ratio)}%"
+
+
+def asdr_text(metric):
+    if not metric or not metric.get("eligible"):
+        labels = {"not_applicable": "Не применимо", "no_subscribers": "Нет подписчиков",
+                  "no_tx": "Нет пригодных TX", "no_events": "Нет изменений"}
+        return labels.get((metric or {}).get("status"), "Не подтверждено")
+    on_time, total = metric.get("on_time"), metric["eligible"]
+    ratio = metric.get("on_time_ratio")
+    result = [delivery_share(on_time, total, ratio) if ratio is not None else f"{on_time} / {total}"]
+    if metric.get("failed") is not None:
+        result.append(f"вне срока {metric['failed']}")
+    if metric.get("unknown"):
+        result.append(f"не подтверждено {metric['unknown']}")
+    if metric.get("status") in ("partial", "unverified"):
+        result.append("неполная выборка")
+    if ratio is None and (lower := metric.get("lower_ratio")) is not None and (upper := metric.get("upper_ratio")) is not None:
+        result.append(f"в наблюдаемой выборке {number(100 * lower)}–{number(100 * upper)}%")
+    return " · ".join(result)
 
 
 def link(path, query, caption, **overrides):
@@ -161,9 +189,10 @@ class Review:
         if not bounds and self.manual and manifest.get("capture_start_ns"):
             start = manifest["capture_start_ns"]
             bounds = (start, max([start, *(row["reported_ns"] for row in self.actions or ())]) + 1)
-        if not bounds or not (self.manual or initial["pairs"] or initial.get("devices")):
+        if not bounds or not (self.manual or initial["pairs"] or initial.get("devices") or initial.get("active_window_error")):
             raise ValueError(initial.get("reason", "В архиве нет данных для разбора."))
         self.start, self.end = bounds
+        self.active_window = initial.get("active_window_ns")
         self.nodes, self.edges, self.topology_note = topology(folder, manifest["project"], optional_topology)
         self.pairs = {item["id"]: item for item in initial["pairs"]}
         self.devices = {item["id"]: item["name"] for item in initial.get("devices", ())}
@@ -172,18 +201,31 @@ class Review:
         if "delivery.json" not in self.hashes:
             return None
         report = read_json(self.folder / "delivery.json")
-        if (report.get("format") != FORMAT or report.get("run") != self.manifest["id"]
+        if (report.get("format") != FORMAT or report.get("tap_method") != TAP_METHOD or report.get("run") != self.manifest["id"]
                 or report.get("status") not in {"available", "partial"}
                 or report.get("network_wait_ms") != WAIT_MS or report.get("application_wait_ms") != WAIT_MS
                 or not report.get("capture_window_ns") or not report.get("devices")
                 or not report.get("pairs") or not self.hashes.get("capture.pcapng")
+                or (report.get("asdr") or {}).get("method") != ASDR_METHOD
+                or any((pair.get("tap_delivery") or {}).get("quality_ok")
+                       and "rx_followup_min_ms" not in pair["tap_delivery"] for pair in report["pairs"])
                 or ("timing.json" in self.hashes and report.get("tt6_method") != TT6_METHOD)
                 or report.get("pcapng_sha256") != self.hashes["capture.pcapng"]):
             return None
-        return {**report, "project": self.manifest["project"], "manifest_sha256": self.manifest_digest}
+        try:
+            timing = read_json(self.folder / "timing.json") if "timing.json" in self.hashes else None
+        except (OSError, ValueError):
+            return None
+        if timing is not None and not isinstance(timing, dict):
+            return None
+        if "link_utilization" not in report:
+            counters = optional_snapshot(self.folder / "tap-counters.json")
+            report["link_utilization"] = link_utilization(self.folder, counters, report["pairs"])
+        return {**report, "mandatory_checks": mandatory_checks(timing, report),
+                "project": self.manifest["project"], "manifest_sha256": self.manifest_digest}
 
-    def selected_report(self, first, last):
-        selection = (self.start + first, self.start + last) if self.verified_window else None
+    def selected_report(self, first=None, last=None):
+        selection = (self.start + first, self.start + last) if self.verified_window and first is not None else None
         result = self.calculate(selection)
         return {**result, "pairs": [{k: v for k, v in pair.items() if k != "frames"} for pair in result["pairs"]]}
 
@@ -217,27 +259,35 @@ class Review:
         return result
 
     def render(self, path, params, *, embedded=False):
-        start = offset(params.get("t1", "0"))
-        end = offset(params.get("t2", milliseconds(self.end - self.start)))
+        first, last = (params.get(key, "") for key in ("t1", "t2"))
+        default_end = self.active_window[1] if self.active_window else self.end
+        start = offset(first or "0")
+        end = offset(last or milliseconds(default_end - self.start))
         if not 0 <= start < end <= self.end - self.start:
             raise ValueError("Требуется t1 < t2 в пределах длительности захвата.")
-        query = {"t1": milliseconds(start), "t2": milliseconds(end)}
+        interval_selected = bool(first or last)
+        partial_default = bool(interval_selected and self.summary.get("active_window_error"))
+        query = {"t1": milliseconds(start), "t2": milliseconds(end)} if interval_selected else {}
         flow = params.get("flow", "")
         if flow:
-            if flow not in self.pairs:
+            if flow not in self.pairs and not partial_default:
                 raise ValueError("Поток отсутствует в архиве.")
             query["flow"] = flow
         if device := params.get("device"):
-            if device not in self.devices:
+            if device not in self.devices and not partial_default:
                 raise ValueError("Устройство отсутствует в архиве.")
             query["device"] = device
         if path == "/changes":
             result = self.changes_table(self.start + start, self.start + end, query, params.get("page", "1"))
             return (self.section if embedded else self.document)(path, query, result)
         needs_frames = path in ("/frames", "/timing") or (path == "/" and bool(flow)) or (path == "/devices" and bool(device))
-        full = self.verified_window and start == 0 and end == self.end - self.start
-        report = self.summary if full and not needs_frames else self.calculate((self.start + start, self.start + end))
+        if interval_selected:
+            report = self.calculate((self.start + start, self.start + end))
+        else:
+            report = self.calculate(None) if needs_frames else self.summary
         rows = [row for row in report["pairs"] if not flow or flow == row["id"]]
+        if partial_default and flow and not rows:
+            raise ValueError("Поток отсутствует в выбранном интервале.")
         selected = rows[0] if len(rows) == 1 else None
         if path == "/network":
             view = f'<p class="muted">{h(self.topology_note)}</p>' + diagram(self.nodes, self.edges, selected)
@@ -245,22 +295,23 @@ class Review:
                 direction = f'{selected["stream"]} · {selected["publisher"]} → {selected["subscriber"]}'
                 view += f'<p>{h(direction)} · {link("/flows", query, "Метрики")} · {link("/frames", query, "Кадры")}</p>'
         elif path == "/flows":
-            view = self.flow_table(rows, query)
+            view = self.flow_table(rows, query) + self.asdr_table(report, selected if flow else None) + self.egress_table(rows, report)
         elif path == "/frames":
             view = self.frame_table(rows, query, params.get("page", "1"), params.get("frame"))
         elif path == "/timing":
-            view = self.tt6_table(rows, details=True) + self.timing_table(rows, query, params.get("page", "1"))
+            view = self.checks_table(report, rows) + self.tt6_table(rows, details=True) + self.timing_table(rows, query, params.get("page", "1"))
         elif path == "/devices":
             view = self.device_table(report, query, params.get("page", "1"))
         else:
-            view = self.overview(report, rows, query)
+            view = self.checks_table(report, rows) + self.overview(report, rows, query)
+            view += self.asdr_table(report, selected if flow else None)
             view += self.tt6_table(rows)
             if self.vm_resources:
                 view += self.resource_table(self.vm_resources)
             if limits := self.manifest.get("deadlines"):
                 verdict = self.manifest.get("deadline_result", {})
                 labels = {"verified": "Сроки подтверждены", "violated": "Пределы времени превышены"}
-                view += (f'<h2>Жёсткое реальное время</h2><p>{labels.get(verdict.get("status"), "Сроки не подтверждены")}'
+                view += (f'<h2>Допуски профиля сценария</h2><p>{labels.get(verdict.get("status"), "Сроки не подтверждены")}'
                          f' · опоздание ≤ {h(limits["max_late_us"])} мкс · разброс ≤ {h(limits["max_skew_us"])} мкс.</p>')
                 if verdict.get("worst_lateness_ns") is not None:
                     lateness = number(verdict["worst_lateness_ns"] / 1000)
@@ -298,10 +349,10 @@ class Review:
                        f' href="{route}?{h(urlencode(query))}">{label}</a>' for route, label in PAGES.items()
                        if route != "/changes" or self.manual or route == path)
         return f"""<nav aria-label="Страницы разбора">{tabs}</nav><section class="review-page" aria-label="{PAGES[path]}">
-<form action="{path}"><label>t1, мс от начала записи<input name="t1" inputmode="decimal" required value="{h(query["t1"])}"></label>
-<label>t2, мс от начала записи<input name="t2" inputmode="decimal" required value="{h(query["t2"])}"></label>
+<form action="{path}"><label>t1, мс от начала записи<input name="t1" inputmode="decimal" placeholder="0" value="{h(query.get("t1", ""))}"></label>
+<label>t2, мс от начала записи<input name="t2" inputmode="decimal" placeholder="{milliseconds((self.active_window[1] if self.active_window else self.end) - self.start)}" value="{h(query.get("t2", ""))}"></label>
 {picker}<button>Применить</button>
-<a href="{path}?{h(urlencode({k: query[k] for k in ("flow", "device") if k in query}))}">Весь захват</a></form>
+<a href="{path}?{h(urlencode({k: query[k] for k in ("flow", "device") if k in query}))}">Весь прогон</a></form>
 {body}</section>"""
 
     def changes_table(self, start, end, query, page):
@@ -364,7 +415,13 @@ class Review:
         valid = [r for r in rows if (r.get("tap_delivery") or {}).get("quality_ok") and r["tap_delivery"]["eligible"]]
         count = sum(r["tap_delivery"]["eligible"] for r in valid)
         good = sum(r["tap_delivery"]["observed"] for r in valid)
+        received = sum(r["tap_delivery"]["observed"] + r["tap_delivery"]["receiver_after_deadline"] for r in valid)
         cap = report.get("capture_window_ns", [0, 0])
+        active = report.get("active_window_ns")
+        phases = (f'<div><dt>Конец активной фазы</dt><dd>{milliseconds(active[1]-cap[0])} мс</dd></div>'
+                  if active else "")
+        if (confirmed_tail := report.get("capture_tail_confirmed_ms")) is not None:
+            phases += f"<div><dt>Дозапись после остановки</dt><dd>≥ {h(confirmed_tail)} мс</dd></div>"
         versions = ""
         basis = "Приём ищется до конца записи, в том числе после t2."
         if epochs := report.get("epochs"):
@@ -379,36 +436,141 @@ class Review:
                 [h(milliseconds(change["start_ns"] - cap[0])), h(milliseconds(change["end_ns"] - cap[0])),
                  h(", ".join(change["devices"]))] for change in report["config_transitions"]])
         return (f'<dl class="measures"><div><dt>Пригодные пары</dt><dd>{len(valid)} / {len(rows)}</dd></div>'
-                f'<div><dt>Доставка за {WAIT_MS} мс</dt><dd>{good} / {count}</dd></div>'
-                f'<div><dt>Длина захвата</dt><dd>{milliseconds(cap[1]-cap[0])} мс</dd></div></dl>'
+                f'<div><dt>Доставка за ≤ {WAIT_MS} мс</dt><dd>{delivery_share(good, count, good/count if count else None)}</dd></div>'
+                f'<div><dt>Доставка к концу наблюдения RX</dt><dd>{delivery_share(received, count, received/count if count else None)}</dd></div>'
+                f'<div><dt>Длина захвата</dt><dd>{milliseconds(cap[1]-cap[0])} мс</dd></div>{phases}</dl>'
                 f'<p>Отправки выбираются в полуоткрытом интервале [t1, t2). {basis}'
                 ' Кадры без полного срока наблюдения исключаются из знаменателя.</p>'
                 f'<p>{link("/flows", query, "Смотреть метрики по потокам")} · {link("/network", query, "Смотреть схему")}</p>'
                 f'<p class="muted">Доставка на этой странице суммирует наблюдения по выбранным парам. '
-                f'Методика {h(report["format"])}</p>{versions}')
+                f'Методика {h(report.get("tap_method", report["format"]))}</p>{versions}')
+
+    def checks_table(self, report, rows):
+        if self.manual:
+            return ""
+        checks = report["mandatory_checks"]
+        labels = {"passed": "В срок", "failed": "Нарушено", "unverified": "Не подтверждено",
+                  "not_applicable": "Неприменимо"}
+        schedule = checks["schedule"]
+        worst = schedule.get("worst_lateness_ns")
+        details = (f"Макс. опоздание {number(worst / 1_000_000)} мс · нарушений {len(schedule['violations'])}"
+                   if worst is not None else h(schedule.get("reason", "—")))
+        items = [["Расписание ≤ 1 мс", "Весь сценарий", labels[schedule["status"]], details]]
+        selected = {row["id"] for row in rows}
+        for key, title, denominator in (("tap", "TAP → TAP ≤ 100 мс", "eligible"), ("tt6", "Новое состояние ≤ 3 мс", "changes")):
+            check = checks[key]
+            for pair in check["pairs"]:
+                if pair["id"] in selected:
+                    scope = f'{pair["publisher"]} → {pair["subscriber"]} · {pair["stream"]}'
+                    counts = (f'{pair["on_time"]} / {pair[denominator]}'
+                              if pair.get("on_time") is not None and pair.get(denominator) is not None else "—")
+                    counts += "".join(f" · {label} {pair[field]}" for field, label in (
+                        ("late", "поздно"), ("not_observed", "нет RX"), ("unverified", "не подтверждено"),
+                        ("excluded_at_edges", "вне когорты")) if pair.get(field))
+                    if pair.get("reason"):
+                        counts += " · " + str(pair["reason"])
+                    items.append([title, h(scope), labels[pair["status"]], h(counts)])
+            if not check["pairs"]:
+                items.append([title, "Окно наблюдения", labels[check["status"]], h(check.get("reason", "—"))])
+            elif key == "tt6" and selected.isdisjoint(pair["id"] for pair in check["pairs"]):
+                items.append([title, "Выбранный поток", labels["not_applicable"], "TT6 назначен потоку kc01.commands"])
+        scope = {"active": "Активная фаза", "explicit": "Запрошенное окно TX"}.get(
+            report.get("tx_selection_mode"), "Запрошенное окно TX" if checks["tap"]["scope"] == "selection" else "Полный захват")
+        evidence = {"available": "полное", "partial": "частичное", "unavailable": "недостаточное"}
+        drops = {"passed": "нулевой прирост", "failed": "обнаружен прирост", "unverified": "не подтверждены"}
+        return ("<h2>Обязательные проверки</h2>"
+                + table(("Проверка", "Область", "Итог", "Измерено"), items)
+                + f'<p class="muted">{scope} · покрытие доставки {evidence.get(report["status"], "неизвестно")}'
+                + f' · счётчики RX dropped за прогон {drops[checks["evidence"]["receiver_drops_status"]]}.</p>')
+
+    @staticmethod
+    def asdr_table(report, pair=None):
+        rows = []
+        for publication in (report.get("asdr") or {}).get("publications", ()):
+            if pair and any(publication.get(key) != pair.get(key) for key in ("publisher", "stream", "epoch")):
+                continue
+            subscribers = publication.get("expected_subscribers") or []
+            rows.append([h(publication["publisher"]), h(publication["stream"]), h(publication.get("dataset_ref") or "—"),
+                         h(publication.get("epoch") or "—"), h(", ".join(subscribers) or "—"),
+                         h(asdr_text(publication.get("frame"))), h(asdr_text(publication.get("state")))])
+        if not rows:
+            return ""
+        return ("<h2>Доставка всем подписчикам · ASDR</h2>"
+                '<p class="muted">Учитывается одно событие или кадр с исходами у всех ожидаемых подписчиков.</p>'
+                + table(("Издатель", "Публикация", "DataSet", "Версия", "Подписчики",
+                         "Кадры ≤ 100 мс", "Состояния ≤ 3 мс"), rows))
 
     @staticmethod
     def flow_table(rows, query):
         result = []
+        labels = {"receiver_incomplete_source_coverage": "Неполное покрытие источника",
+                  "receiver_possible_pre_capture": "Возможен хвост очереди до захвата"}
         for row in rows:
             net = row.get("tap_delivery") or {}
             valid = net.get("quality_ok") and net.get("eligible")
             reason = row.get("reason") or ", ".join(net.get("quality_reasons", []))
+            if notes := net.get("quality_notes"):
+                reason = " · ".join(filter(None, [reason, *(f"{labels.get(key, key)} ({net[key]})" for key in notes)]))
             if row["window"].get("partial_coverage"):
                 reason = "Края окна покрыты не полностью" + (" · " + reason if reason else "")
             if net.get("excluded_at_edges"):
                 reason += f" · вне расчёта: {net['excluded_at_edges']}"
+            on_time = received = late = unseen = "—"
+            if valid:
+                eligible = net["eligible"]
+                delivered = net["observed"] + net["receiver_after_deadline"]
+                on_time = h(delivery_share(net["observed"], eligible, net["delivery_ratio"]))
+                received = h(delivery_share(delivered, eligible, net["delivery_observed_ratio"]))
+                late = h(delivery_share(net["receiver_after_deadline"], eligible, net["receiver_late_ratio"]))
+                unseen = h(delivery_share(net["receiver_unseen"], eligible, net["receiver_unseen_ratio"]))
+                if timely_after_t2 := net["receiver_on_time_after_t2"]:
+                    on_time += f"<br><small>После t2 {h(timely_after_t2)}</small>"
+                if late_after_t2 := net["receiver_late_after_t2"]:
+                    late += f"<br><small>После t2 {h(late_after_t2)}</small>"
+                if (minimum := net["rx_followup_min_ms"]) is not None:
+                    unseen += f"<br><small>Мин. наблюдение {h(number(minimum))} мс</small>"
             result.append([
                 link("/frames", query, flow_name(row), flow=row["id"]),
                 h(row["publisher"] + " → " + row["subscriber"]),
-                h(f'{net["observed"]}/{net["eligible"]} · {number(net["delivery_ratio"] * 100)}%' if valid else "—"),
-                h(net["receiver_after_deadline"] if valid else "—"), h(net["receiver_unseen"] if valid else "—"),
-                *[h(number(net["delay"][f"p{p}_us"])) if valid else "—" for p in (50, 95, 99)],
-                h(number(net["jitter_abs"]["p95_us"]) if valid else "—"),
+                on_time, received, late, unseen,
+                *[h(number((net.get("delay") or {}).get(key))) if valid else "—"
+                  for key in ("p50_us", "p95_us", "p99_us", "p99.9_us", "max_us")],
+                h(number((net.get("jitter_abs") or {}).get("p95_us"))) if valid else "—",
                 h(reason or ("Пригоден" if valid else "Нет кадров с полным сроком наблюдения")),
             ])
-        return table(("Поток", "Пара", f"В срок {WAIT_MS} мс", "Поздно", "Не видно", "p50, мкс",
-                      "p95, мкс", "p99, мкс", "Джиттер p95, мкс", "Качество"), result)
+        return table(("Поток", "Пара", f"Доставка ≤ {WAIT_MS} мс", "Доставка к концу наблюдения RX", "Поздно", "Без RX", "p50, мкс",
+                      "p95, мкс", "p99, мкс", "p99.9, мкс", "max, мкс", "Джиттер p95, мкс", "Качество"), result)
+
+    @staticmethod
+    def egress_table(rows, report):
+        taps = {row["target_tap"]: row.get("egress") for row in rows if row.get("target_tap")}
+        if not taps:
+            return ""
+        statuses = {"available": "Измерено", "no_egress_limit": "Выходной лимит не задан",
+                    "limit_unverified": "Лимит не подтверждён", "counters_unavailable": "Нет счётчиков TAP",
+                    "discontinuous": "Разрыв счётчиков TAP"}
+        start = (report.get("capture_window_ns") or [None])[0]
+        items = []
+        for tap, pair_value in taps.items():
+            metric = (report.get("link_utilization") or {}).get(tap) or pair_value or {}
+            window = metric.get("window") or {}
+            span = "—"
+            if start is not None and window.get("start_ns") is not None and window.get("end_ns") is not None:
+                first, last = (int(window[key]) - start for key in ("start_ns", "end_ns"))
+                span = f"{number(first / 1e6)} … {number(last / 1e6)}"
+            if metric.get("counter_scope") == "active":
+                span += " · активная фаза"
+            status = metric.get("status", "counters_unavailable")
+            sent, received, limit = (metric.get(key) for key in ("tx_bps", "rx_bps", "limit_bps"))
+            pct = metric.get("utilization_pct") if status == "available" else None
+            items.append([h(tap), h(span), number(sent / 1000 if sent is not None else None),
+                          number(received / 1000 if received is not None else None),
+                          number(limit / 1000 if limit is not None else None), number(pct),
+                          h(statuses.get(status, status))])
+        return ("<h2>Трафик TAP и загрузка выхода</h2><p>Весь трафик за интервал счётчиков TAP. "
+                "Направления указаны относительно OVS, границы в миллисекундах от начала захвата.</p>" +
+                table(("Целевой TAP", "Интервал счётчиков, мс", "TX, кбит/с", "RX, кбит/с", "Лимит TX, кбит/с",
+                       "Загрузка, % от лимита", "Состояние"), items))
 
     @staticmethod
     def tt6_table(rows, *, details=False):
@@ -418,6 +580,13 @@ class Review:
         verdicts = {"passed": "В срок", "failed": "Порог нарушен", "unverified": "Не подтверждено"}
         states = {"on_time": "В срок", "late": "Опоздало", "not_observed": "Приём не зарегистрирован",
                   "unverified": "Не подтверждено"}
+        reasons = {"no_confirmed_tx": "Не подтверждена отправка состояния",
+                   "no_rx_evidence": "Нет свидетельства RX в журнале",
+                   "insufficient_rx_follow_up": "Журнал или захват заканчивается до контрольного срока",
+                   "threshold_straddled": "Интервал неопределённости пересекает 3 мс",
+                   "invalid_action_window_or_repeated_state": "Вне наблюдения или stNum повторяется",
+                   "action_straddles_selection": "Интервал применения пересекает границу выбора",
+                   "rx_without_confirmed_tx_or_invalid_timestamps": "TX или порядок временных меток не подтверждён"}
         totals, changes = [], []
         for pair in checked:
             check = pair["tt6"]
@@ -429,8 +598,11 @@ class Review:
                 latency = "–".join(milliseconds(ns) for ns in row.get("latency_ns", ())) or "—"
                 logs = " · ".join(f"{name}:{line}" for key in ("apply_log", "tx_log", "rx_log")
                                   if key in row for name, line in [row[key]])
+                outcome = states[row["status"]]
+                if reason := row.get("reason"):
+                    outcome += " · " + reasons.get(reason, reason)
                 changes.append([h(endpoints), h(row["step"]), h(row["st_num"]), h(row.get("sq_num", "—")),
-                                h(latency), h(states[row["status"]]), h(logs)])
+                                h(latency), h(outcome), h(logs)])
         title = ('<h2>TT6 · kc01.commands · ≤ 3 мс</h2><p>От изменения DataSet у издателя до первого '
                  'подтверждённого состояния у подписчика. Повторы одного состояния учитываются один раз.</p>')
         summary = table(("Пара", "Изменений", "В срок", "Опоздало", "Нет приёма", "Не подтверждено", "Итог"), totals)
@@ -535,7 +707,8 @@ class Review:
         if not re.fullmatch(r"[1-9][0-9]{0,7}", page_text):
             raise ValueError("Некорректный номер страницы.")
         _, _, frames, numbers = self.decoded[(self.folder, True)]
-        at_tap = device_observations(frames, item["tap"], item["mac"], report["selection_ns"])
+        at_tap = device_observations(frames, item["tap"], item["mac"],
+                                     report.get("selection_ns") or report["capture_window_ns"])
         occurrences = Counter()
         trace = []
         for direction, stream, identity, timestamp in at_tap:
@@ -590,6 +763,8 @@ class SavedReview:
         with self.lock:
             review = self.open(archive, project, run)
             if path == "/data":
+                if not params.get("t1") and not params.get("t2"):
+                    return review.selected_report()
                 first = offset(params.get("t1", "0"))
                 last = offset(params.get("t2", milliseconds(review.end - review.start)))
                 if review.verified_window and not 0 <= first < last <= review.end - review.start:

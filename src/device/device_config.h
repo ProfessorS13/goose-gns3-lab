@@ -5,11 +5,30 @@
 #include <stdint.h>
 
 #define DEVICE_MAX_STREAMS 64
-#define DEVICE_MAX_SIGNALS 64
+#define DEVICE_MAX_SIGNALS 128
 #define DEVICE_MAX_INTERVALS 1024
+#define DEVICE_QUALITY_BITS 13
 
-typedef enum { SIGNAL_BOOLEAN, SIGNAL_INT32, SIGNAL_FLOAT32 } SignalType;
-typedef union { bool boolean; int32_t integer; float real; } SignalValue;
+typedef enum { SIGNAL_BOOLEAN, SIGNAL_INT32, SIGNAL_FLOAT32, SIGNAL_QUALITY, SIGNAL_UTC_TIME } SignalType;
+typedef union {
+    bool boolean;
+    int32_t integer;
+    float real;
+    uint16_t quality; /* IEC bit i (first transmitted bit = 0) is represented by 1 << i. */
+    uint8_t utc_time[8]; /* Seconds, fraction and time quality in IEC UtcTime wire order. */
+} SignalValue;
+struct json_object;
+bool signal_parse_value(SignalType type, struct json_object *value, SignalValue *out);
+bool signal_values_equal(SignalType type, SignalValue a, SignalValue b);
+static inline void signal_format_utc(const uint8_t octets[8], char text[17])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < 8; i++) {
+        text[i * 2] = digits[octets[i] >> 4];
+        text[i * 2 + 1] = digits[octets[i] & 15];
+    }
+    text[16] = '\0';
+}
 typedef struct {
     const char *name;
     SignalType type;

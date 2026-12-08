@@ -8,10 +8,12 @@ import json
 from pathlib import Path
 import re
 import select
+import stat
 import struct
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 
 GOOSE_FILTER = (
@@ -250,6 +252,31 @@ def write_pcapng(names, output, duration, clock_output=None, stop_file=None):
                        captured=captured, dropped=dropped)
 
 
+def project_bridge_ports(project, primary, extra):
+    project = str(UUID(project))
+    path = Path(__file__).resolve().parents[1] / "configs" / "projects.d" / f"{project}.json"
+    for candidate in (path, *path.parents):
+        state = candidate.lstat()
+        if stat.S_ISLNK(state.st_mode) or state.st_uid != 0 or state.st_mode & 0o022:
+            raise ValueError(f"{candidate}: capture requires an administrator-owned project profile.")
+    if not stat.S_ISREG(path.stat().st_mode) or json.loads(path.read_bytes())["bridge"] != primary:
+        raise ValueError("The primary bridge is not registered to this project.")
+    expected = dict(extra)
+    if primary in expected or len(expected) != len(extra):
+        raise ValueError("Duplicate OVS bridge in project capture.")
+    for bridge, node in expected.items():
+        attributes = json.loads(subprocess.check_output(
+            ["/usr/bin/ovs-vsctl", "--timeout=4", "--format=json", "--columns=external_ids", "list", "Bridge", bridge],
+            text=True, timeout=6))
+        [[[kind, items]]] = attributes["data"]
+        if kind != "map":
+            raise ValueError(f"{bridge}: OVS did not return bridge ownership.")
+        owner = dict(items)
+        if (owner.get("goose-project"), owner.get("goose-node")) != (project, str(UUID(node))):
+            raise ValueError(f"{bridge}: OVS bridge is not registered to this project and node.")
+    return (primary, *expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bridge")
@@ -258,22 +285,45 @@ def main():
     parser.add_argument("--stop-file", type=Path, help="finalize the capture when this file appears")
     parser.add_argument("--clock-metadata", action="store_true",
                         help="write clock anchors as JSON Lines to stderr with --duration")
+    parser.add_argument("--project", help="registered project UUID for capture across owned bridges")
+    parser.add_argument("--additional-bridge", nargs=2, metavar=("BRIDGE", "NODE_UUID"),
+                        action="append", default=[])
     args = parser.parse_args()
     if args.clock_metadata and args.duration is None and args.stop_file is None:
         parser.error("--clock-metadata requires --duration or --stop-file")
     if args.duration is not None and not 1 <= args.duration <= 300:
         parser.error("Capture duration must be from 1 to 300 seconds")
-    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", args.bridge)
+    bridges = (args.bridge, *(bridge for bridge, _ in args.additional_bridge))
+    if (any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", bridge) for bridge in bridges)
             or len(args.taps) != len(set(args.taps)) or len(args.taps) > 128):
         parser.error("Invalid bridge or TAP list")
-    ports = set(subprocess.check_output(["/usr/bin/ovs-vsctl", "--timeout=4", "list-ports", args.bridge],
-                                        text=True, timeout=6).splitlines())
+    if bool(args.project) != bool(args.additional_bridge):
+        parser.error("--project and --additional-bridge are required together")
+    try:
+        if args.project:
+            bridges = project_bridge_ports(args.project, args.bridge, args.additional_bridge)
+        ports = {port for bridge in bridges for port in subprocess.check_output(
+            ["/usr/bin/ovs-vsctl", "--timeout=4", "list-ports", bridge], text=True, timeout=6).splitlines()}
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
     for name in args.taps:
         if not re.fullmatch(r"tap-[a-z0-9][a-z0-9_-]{0,10}", name) or name not in ports:
             parser.error(f"{name}: expected a TAP port of the selected OVS bridge")
         flags = Path("/sys/class/net") / name / "tun_flags"
-        if not flags.is_file() or int(flags.read_text(), 0) & 3 != 2:
-            parser.error(f"{name}: expected a Linux TAP interface")
+        if flags.is_file() and int(flags.read_text(), 0) & 3 == 2:
+            continue
+        try:
+            attributes = json.loads(subprocess.check_output(
+                ["/usr/bin/ovs-vsctl", "--timeout=4", "--format=json", "--columns=external_ids", "list", "Interface", name],
+                text=True, stderr=subprocess.DEVNULL, timeout=6))
+            if attributes.get("data") == [[["map", [["goose-capture", "isolated-direct-v1"]]]]]:
+                links = json.loads(subprocess.check_output(
+                    ["/usr/sbin/ip", "-j", "-d", "link", "show", "dev", name], text=True, timeout=6))
+                if len(links) == 1 and links[0].get("linkinfo", {}).get("info_kind") == "veth":
+                    continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        parser.error(f"{name}: expected a Linux TAP or an explicitly marked isolated OVS veth")
     try:
         if args.duration is None and args.stop_file is None:
             write_batches(args.taps, sys.stdout.buffer)

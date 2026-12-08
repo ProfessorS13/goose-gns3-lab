@@ -1,0 +1,481 @@
+{
+  "schema_version": 1,
+  "project_id": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d",
+  "profile_id": "nps-100",
+  "sysctl": {
+    "net.core.rmem_default": 2097152,
+    "net.core.rmem_max": 4194304
+  },
+  "bridges": {
+    "br-g0cb5c3a12e": {
+      "external_ids": {},
+      "other_config": {},
+      "fail_mode": null,
+      "node_id": "595ddad9-164e-5ebf-ae69-1f0371bbee51",
+      "ports": {
+        "tap-0cb5c3a12e0": {
+          "external_ids": {},
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "tap",
+          "peer": null,
+          "ifalias": null,
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {},
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 3277,
+              "cburst_bytes": 3277
+            },
+            "limit_kbps": 10000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-0cb5c3a12e0",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 13108,
+                "unit": "bytes"
+              },
+              {
+                "limit": 13108,
+                "unit": "bytes"
+              },
+              {
+                "limit": 13108,
+                "unit": "bytes"
+              },
+              {
+                "limit": 13108,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        },
+        "tap-0cb5c3a12e1": {
+          "external_ids": {},
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "tap",
+          "peer": null,
+          "ifalias": null,
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {},
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-0cb5c3a12e1",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        },
+        "tap-nps-near": {
+          "external_ids": {
+            "goose-nps-direct": "{\"version\": 1, \"mtu\": 1500, \"txqlen\": 1000}",
+            "goose-nps-transit": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d"
+          },
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "veth",
+          "peer": "tap-nps-far",
+          "ifalias": "goose-nps-transit:0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d:tap-nps-near",
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {
+            "goose-capture": "isolated-direct-v1"
+          },
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-nps-near",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        }
+      }
+    },
+    "br-s5e9197f58d": {
+      "external_ids": {
+        "goose-node": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+        "goose-project": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d"
+      },
+      "other_config": {},
+      "fail_mode": null,
+      "node_id": "5e9197f5-8d77-40c5-ac9c-532d8459bfc7",
+      "ports": {
+        "tap-bg-cascade": {
+          "external_ids": {},
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "tap",
+          "peer": null,
+          "ifalias": null,
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {},
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-bg-cascade",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        },
+        "tap-nps-far": {
+          "external_ids": {
+            "goose-nps-direct": "{\"version\": 1, \"mtu\": 1500, \"txqlen\": 1000}",
+            "goose-nps-transit": "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d"
+          },
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "veth",
+          "peer": "tap-nps-near",
+          "ifalias": "goose-nps-transit:0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d:tap-nps-far",
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {
+            "goose-capture": "isolated-direct-v1"
+          },
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-nps-far",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        },
+        "tap-s5e9197f500": {
+          "external_ids": {},
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "tap",
+          "peer": null,
+          "ifalias": null,
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {},
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-s5e9197f500",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        },
+        "tap-s5e9197f501": {
+          "external_ids": {},
+          "tag": null,
+          "trunks": [],
+          "vlan_mode": null,
+          "other_config": {
+            "priority-tags": "always"
+          },
+          "kind": "tap",
+          "peer": null,
+          "ifalias": null,
+          "mtu": 1500,
+          "txqlen": 1000,
+          "interface_external_ids": {},
+          "tc_config": {
+            "backend": "tc-ets",
+            "default_queue": 3,
+            "ets_quanta_bytes": [
+              6056,
+              3028,
+              1514
+            ],
+            "htb": {
+              "burst_bytes": 32768,
+              "cburst_bytes": 32768
+            },
+            "limit_kbps": 100000,
+            "offload_profile": "measurement",
+            "pcp_to_queue": [
+              3,
+              2,
+              1,
+              1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "port": "tap-s5e9197f501",
+            "priority_goose": true,
+            "queue_limits": [
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              },
+              {
+                "limit": 131072,
+                "unit": "bytes"
+              }
+            ],
+            "strict_bands": 1,
+            "tagged_goose_queue": null,
+            "untagged_goose_queue": null
+          }
+        }
+      }
+    }
+  }
+}
