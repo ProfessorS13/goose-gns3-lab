@@ -733,8 +733,8 @@
     },
     {
       "path": "tests/test_background_binary.py",
-      "bytes": 4316,
-      "sha256": "d400787676007c482f383d404ca6538ee054ebcd26f82b9babe46d79cec75320"
+      "bytes": 4376,
+      "sha256": "5cb6e761c343ffec4a8ad0dbdb7783da0dd7b660334342e3f7634d829a4746e2"
     },
     {
       "path": "tests/test_cloud_port_readback.py",
@@ -803,8 +803,8 @@
     },
     {
       "path": "tests/test_matrix_runner.py",
-      "bytes": 19071,
-      "sha256": "9127ef5f58bf7f8effdbf854f2433b31d58298e6728b4dcba7a8def4109a081c"
+      "bytes": 25247,
+      "sha256": "afa18fc6cf05d37c49efd2d3a69751b932fc65624c4cc6e5354e1ac040da6069"
     },
     {
       "path": "tests/test_measurement_qos.py",
@@ -888,18 +888,18 @@
     },
     {
       "path": "tools/background_affinity.py",
-      "bytes": 9097,
-      "sha256": "d6f519a1deff7a83e301486c5b4194c64810696a450296045d6369f8c05c3daf"
+      "bytes": 9337,
+      "sha256": "809c09db61640a3cb8f560054833f27e8e0b21ed5eac6e15f6bfa7a30dbbb5ed"
     },
     {
       "path": "tools/background_node.py",
-      "bytes": 4795,
-      "sha256": "b87bf2e0c3517e88df3a1c4ad72b22b10d265f3d70900cea2e36bb8e35f437de"
+      "bytes": 4888,
+      "sha256": "da222a5f65fc5060e967e461daae27dc690d79f638990c57b60c53ff42dbe848"
     },
     {
       "path": "tools/background_tbf.py",
-      "bytes": 7793,
-      "sha256": "a45c980ab75f67cb27b9afab10e2c861836a11c00329d75f4fd91dd9e73012e4"
+      "bytes": 8030,
+      "sha256": "d87f32f0b9fe63960bc573691d3e668d838bd653ffabb341b3ff53b897474aaa"
     },
     {
       "path": "tools/capture_goose_taps.py",
@@ -915,6 +915,11 @@
       "path": "tools/collect_logs.py",
       "bytes": 7632,
       "sha256": "cc1037055b15cc09229318b55e9f2ccefbf3bffaf9086f4ad5596d3469ff3600"
+    },
+    {
+      "path": "tools/command_output.py",
+      "bytes": 935,
+      "sha256": "fbd5d7c66a73f3d09eb38105a412be1e167119b9e92789c8a513e2adcece2747"
     },
     {
       "path": "tools/compact_run.py",
@@ -1304,7 +1309,7 @@
     {
       "path": "tools/matrix_runtime.py",
       "bytes": 12250,
-      "sha256": "2fe9c9f0fec0b466ee433a745dbebf09412ac7143356ae2d1a2bf48e72588b04"
+      "sha256": "0442e8f46843cad5e2e5e247a04d756bdb7b9bdd89f44b248614421b58c854fc"
     },
     {
       "path": "tools/matrix_topology.py",
@@ -1313,8 +1318,8 @@
     },
     {
       "path": "tools/matrix_window.py",
-      "bytes": 27163,
-      "sha256": "ad295bd37511e8597cf0178af8d92f5637dd742974225f1456f75b80ff4139ce"
+      "bytes": 29113,
+      "sha256": "b3aff57c084995f46b0caf3a2af12307eb9481a01e2d733d1cb77c1cf20e4ac8"
     },
     {
       "path": "tools/measurement_qos.py",
@@ -1323,8 +1328,8 @@
     },
     {
       "path": "tools/nps_background_calibration.py",
-      "bytes": 36140,
-      "sha256": "fb41ed6b5cf32570fc64db388baef996cb9dad5e5fbed68ce2fd131a8e013174"
+      "bytes": 36173,
+      "sha256": "99c091e0f49a7121f530701e2a9842817d48d670596f772ff1b2943e229c7e97"
     },
     {
       "path": "tools/nps_cascade_qos.py",
@@ -1403,8 +1408,8 @@
     },
     {
       "path": "tools/project_isolation.py",
-      "bytes": 16218,
-      "sha256": "7f8408ae9429c6d1f9ec23e59582e057e757c82b29840c27c14beb72f5984998"
+      "bytes": 16242,
+      "sha256": "4e2e7972c393de351bafdbd1b3499e94ae5b04a51271a93b477af0ade5bc9232"
     },
     {
       "path": "tools/project_qos.py",

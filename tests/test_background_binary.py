@@ -47,7 +47,8 @@ class BackgroundBinaryTests(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), \
                 patch.object(subprocess, "check_output", return_value=self.expected + "  " + target) as run:
             self.assertEqual(bg.ensure_binary(bg.CASCADE, {}), (target, self.expected))
-        run.assert_called_once_with(("docker", "exec", "cid", "sha256sum", target), text=True, timeout=15)
+        run.assert_called_once_with(("docker", "exec", "cid", "sha256sum", target),
+                                    text=True, timeout=15, stderr=subprocess.PIPE)
         qdisc.assert_called_once_with(bg.CASCADE, {}, "ensure")
 
     def test_container_copy_checked_before_and_after_rename(self):

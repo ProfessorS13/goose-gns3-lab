@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack, nullcontext
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import time
 
 import background_node as bg
+from command_output import fail_command
 from background_affinity import reserve_source_cpu
 import live_contract as live
 from matrix_runner import write_json
@@ -144,8 +146,8 @@ def fixture_route(win, ready, folder, roles):
         raise ValueError("Unexpected NPS unicast route")
     original = fdb_state(roles, target)
     write_json(folder / "fdb-original.json", dict(project_id=project, mac=target, vlan=0, bridges=original))
-    added = {}
-    report = dict(mac=target, vlan=0, removed=[], errors=[])
+    successful_writes = {}
+    report = dict(mac=target, vlan=0, added={}, removed=[], errors=[])
     try:
         if win["generator_invoked"]:
             for bridge, entry in original.items():
@@ -155,20 +157,29 @@ def fixture_route(win, ready, folder, roles):
                 if entry["observed"]:
                     continue
                 current = fdb_state(roles, target, only=bridge)[bridge]
-                port = entry["ofports"][entry["expected_egress_role"]]
+                hop = entry["expected_egress_role"]
+                port_name = roles[hop][1]
+                port = entry["ofports"][hop]
                 if current["observed"] or current["ofports"] != entry["ofports"]:
                     raise ValueError(f"{bridge}: receiver route changed during preparation")
-                protected("/usr/bin/ovs-appctl", "fdb/add", bridge, str(port), "0", target)
-                added[bridge] = port
+                # OVS takes a port name for fdb/add and prints its ofport in fdb/show.
+                protected("/usr/bin/ovs-appctl", "fdb/add", bridge, port_name, "0", target)
+                successful_writes[bridge] = port
                 active = fdb_state(roles, target, only=bridge)[bridge]
                 if (
                     active["observed"] != [dict(port=str(port), age="static")]
                     or not active["expected_egress_verified"]
                 ):
-                    raise ValueError(f"{bridge}: static receiver route not confirmed")
+                    raise ValueError(
+                        f"{bridge}: static receiver route not confirmed for {target}, VLAN 0, "
+                        f"port {port_name} (ofport {port}); observed {active['observed']}"
+                    )
+                report["added"][bridge] = port
         yield
     finally:
-        for bridge, port in reversed(added.items()):
+        # A successful write can be followed by a failed read. Check ownership
+        # again before undoing it, even when the first readback was unavailable.
+        for bridge, port in reversed(successful_writes.items()):
             try:
                 actual = fdb_state(roles, target, only=bridge)[bridge]
                 if not actual["observed"]:
@@ -178,6 +189,7 @@ def fixture_route(win, ready, folder, roles):
                     or not actual["expected_egress_verified"]
                 ):
                     raise ValueError("entry changed externally; preserved")
+                report["added"][bridge] = port
                 protected("/usr/bin/ovs-appctl", "fdb/del", bridge, "0", target)
                 report["removed"].append(bridge)
             except Exception as exc:
@@ -185,11 +197,10 @@ def fixture_route(win, ready, folder, roles):
         try:
             restored = fdb_state(roles, target)
             report["bridges"] = restored
-            for bridge in added:
+            for bridge in successful_writes:
                 if restored[bridge]["observed"]:
                     report["errors"].append(f"{bridge}: receiver entry is present after release")
         finally:
-            report["added"] = added
             write_json(folder / "fdb-restored.json", report)
         if report["errors"]:
             raise ValueError(", ".join(report["errors"]))
@@ -213,7 +224,17 @@ def captures(roles, folder, macs):
     with ExitStack() as stack:
         procs = []
 
-        def stop(proc):
+        def capture_error(proc, label, err):
+            fail_command(proc.returncode, proc.args, f"binary capture: {folder / (label + '.pcap')}",
+                         err.read_bytes())
+
+        def require_running(label, proc, err):
+            if proc.poll() is not None:
+                if proc.returncode:
+                    capture_error(proc, label, err)
+                raise ValueError(f"{label}: capture terminated before the end of the measurement")
+
+        def stop(label, proc, err, exc_type, exc, tb):
             if proc.poll() is None:
                 proc.send_signal(signal.SIGINT)
                 try:
@@ -221,6 +242,15 @@ def captures(roles, folder, macs):
                 except subprocess.TimeoutExpired:
                     proc.terminate()
                     proc.wait(5)
+
+            if proc.returncode and not (isinstance(exc, subprocess.CalledProcessError) and exc.cmd == proc.args):
+                try:
+                    capture_error(proc, label, err)
+                except subprocess.CalledProcessError as cleanup_error:
+                    if exc is None:
+                        raise
+                    if hasattr(exc, "add_note"):
+                        exc.add_note(str(cleanup_error))
 
         for label, role, direction, mac, size in params:
             tap = roles[role][1]
@@ -248,23 +278,26 @@ def captures(roles, folder, macs):
                 f"ether src {mac}",
             ]
             proc = subprocess.Popen(cmd, stdout=out, stderr=log, env={**os.environ, "LC_ALL": "C"})
-            stack.callback(stop, proc)
+            stack.push(partial(stop, label, proc, err))
             procs.append((label, proc, err))
         for label, proc, err in procs:
             deadline = time.monotonic() + 8
             while "listening on" not in err.read_text(errors="replace"):
-                if proc.poll() is not None or time.monotonic() >= deadline:
+                if proc.poll() not in (None, 0):
+                    capture_error(proc, label, err)
+                if proc.returncode is not None or time.monotonic() >= deadline:
                     raise ValueError(f"{label}: capture not ready: {err.read_text(errors='replace')}")
                 time.sleep(0.025)
             bounds[label] = dict(start_mono_ns=str(time.monotonic_ns()), end_mono_ns=None, capture_drops=None)
+        for label, proc, err in procs:
+            require_running(label, proc, err)
         yield bounds
-        for label, proc, _ in procs:
-            if proc.poll() is not None:
-                raise ValueError(f"{label}: capture terminated during the measurement")
+        for label, proc, err in procs:
+            require_running(label, proc, err)
             bounds[label]["end_mono_ns"] = str(time.monotonic_ns())
     for label, proc, err in procs:
         drops = re.findall(r"^(\d+) packets? dropped by kernel\s*$", err.read_text(), re.M)
-        if proc.returncode or len(drops) != 1:
+        if len(drops) != 1:
             raise ValueError(f"{label}: incomplete tcpdump transcript")
         bounds[label]["capture_drops"] = int(drops[0])
 
@@ -327,9 +360,10 @@ def source_window(win, seconds, folder, ready, cancelled):
                         or first["dst_mac"] != target["mac"]
                     ):
                         raise ValueError("Unexpected C generator start receipt")
+                    if proc.poll() is not None:
+                        raise ValueError("Background source stopped before measurement")
                     yield first["start_mono_ns"]
-                    if proc.wait(timeout=4):
-                        raise ValueError("Background source exited with an error")
+                    proc.wait(timeout=4)
                 finally:
                     proc.stdin.close()  # the live ELF checks for EOF/HUP throughout its bounded run
                     try:
@@ -337,6 +371,9 @@ def source_window(win, seconds, folder, ready, cancelled):
                     except subprocess.TimeoutExpired:
                         proc.terminate()
                         proc.wait(timeout=5)
+                    if proc.returncode:
+                        fail_command(proc.returncode, command, journal.read_bytes(),
+                                     (folder / "source.stderr").read_bytes())
         finished = json.loads(journal.read_bytes().splitlines()[-1])
         if (
             finished["event"] != "finished"

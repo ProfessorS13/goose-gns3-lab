@@ -163,4 +163,10 @@ def control(action, project, node, container, mac, tbf_rate_mbps):
 
 
 if __name__ == "__main__":
-    print(json.dumps(control(*sys.argv[1:])))
+    try:
+        print(json.dumps(control(*sys.argv[1:])))
+    except subprocess.CalledProcessError as error:
+        # docker exec captures stderr directly. Relay any captured inner tc/ip stdout too.
+        if error.stdout:
+            sys.stdout.write(error.stdout)
+        raise

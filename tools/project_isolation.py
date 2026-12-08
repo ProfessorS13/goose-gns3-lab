@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 import measurement_qos
+from command_output import checked_output
 from lab_ovs import bridge_lock
 
 
@@ -46,7 +47,7 @@ def _projects(gns3):
 
 def _containers():
     cmd = ["docker", "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"]
-    lines = subprocess.check_output(cmd, text=True, timeout=30).splitlines()
+    lines = checked_output(cmd, text=True, timeout=30).splitlines()
     result = []
     for line in lines:
         identifier, name = line.split("\t")
@@ -98,7 +99,7 @@ def collect_inventory(project_id, *, gns3=DEFAULT_GNS3, _helper=None):
     result = {"project_id": str(UUID(str(project_id))), "start_ns": time.time_ns(), "errors": []}
     for name, operation in (("projects", lambda: _projects(gns3)), ("containers", _containers),
                             ("polling", lambda: _helper.command("status") if _helper else
-                             json.loads(subprocess.check_output(_helper_cmd("status"), text=True, timeout=60)))):
+                             json.loads(checked_output(_helper_cmd("status"), text=True, timeout=60)))):
         try:
             result[name] = operation()
             if name == "polling":

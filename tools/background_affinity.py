@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 # A pipe lease restores the old masks if the panel exits while the container is running.
@@ -49,12 +50,17 @@ finally:
 
 @contextmanager
 def reserve_source_cpu(kc_container):
+    from command_output import fail_command
+
     allowed = sorted(os.sched_getaffinity(0))
     if len(allowed) < 2:
         raise ValueError("Separate vCPUs required for publisher and source")
     source_cpu = allowed[-1]
     cmd = ["docker", "exec", "-i", kc_container, "python3", "-c", _PUBLISHER_LEASE, str(source_cpu)]
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lease:
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="backslashreplace") as err, subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True
+    ) as lease:
+        line = ""
         try:
             line = lease.stdout.readline()
             if not line:
@@ -63,7 +69,8 @@ def reserve_source_cpu(kc_container):
         finally:
             lease.stdin.close()
             if lease.wait(timeout=10):
-                raise ValueError("Failed to restore publisher affinity")
+                err.seek(0)
+                fail_command(lease.returncode, cmd, line + lease.stdout.read(), err.read())
 
 
 @contextmanager

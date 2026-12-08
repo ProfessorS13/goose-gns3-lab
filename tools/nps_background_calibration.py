@@ -14,6 +14,7 @@ import time
 from uuid import UUID
 
 from lab_devices import write_json
+from command_output import checked_output
 from lab_metrics import vm_sample
 from nps_cascade_qos import PCP, PROJECT, STAR, profile_topology, request
 from project_isolation import run_guard
@@ -78,7 +79,7 @@ print(json.dumps({'event': 'finished', 'workers': receipts, 'offered_per_worker_
 
 
 def command(*words):
-    return subprocess.check_output(words, text=True, timeout=30)
+    return checked_output(words, text=True, timeout=30)
 
 
 def endpoint(node):

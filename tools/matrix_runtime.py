@@ -11,6 +11,7 @@ import time
 from uuid import UUID
 
 import background_node as bg
+from command_output import checked_output
 from measurement_qos import ORIGIN, PANEL, read_matrix
 from nps_background_calibration import running_devices
 from nps_cascade_qos import request
@@ -23,7 +24,7 @@ DEV = UUID("576c72f8-fc99-422f-a55f-fa07ea5569bf")
 
 
 def run(*args, timeout=15):
-    return subprocess.check_output(args, text=True, timeout=timeout, stderr=subprocess.PIPE).strip()
+    return checked_output(args, text=True, timeout=timeout).strip()
 
 
 def protected(*args, timeout=15):
@@ -32,7 +33,7 @@ def protected(*args, timeout=15):
 
 def probe(cid, *args):
     program = Path(__file__).with_name("matrix_device_probe.py").read_bytes()
-    output = subprocess.check_output(
+    output = checked_output(
         ["docker", "exec", "-i", cid, "python3", "-I", "-B", "-", *map(str, args)], input=program, timeout=10
     )
     return json.loads(output)

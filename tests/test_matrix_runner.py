@@ -2,11 +2,12 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import live_contract as live
@@ -66,7 +67,67 @@ class FakeRuntime:
         return {k: v for k, v in result.items() if k not in ("outcomes", "final_ac5_readback")}
 
 
+class CaptureFailures(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.processes = {}
+        self.early_exit = False
+        self.enterContext(patch.object(window.os, "geteuid", return_value=0, create=True))
+        self.enterContext(patch.object(subprocess, "Popen", side_effect=self.start_capture))
+
+    def start_capture(self, cmd, *, stdout, stderr, env):
+        label = Path(stdout.name).stem
+        proc = Mock(args=cmd, returncode=None)
+        proc.poll.side_effect = lambda: proc.returncode
+        proc.send_signal.side_effect = lambda sig: setattr(proc, "returncode", 0)
+        self.processes[label] = proc
+        stderr.write(b"tcpdump: listening on fixture\n")
+        if label == "kc":
+            stdout.write(b"capture header")
+            stdout.flush()
+            stderr.write(b"fixture capture diagnostic\n")
+            if self.early_exit:
+                proc.returncode = 23
+        stderr.flush()
+        return proc
+
+    def captures(self):
+        macs = {"kc-01":"02:00:00:00:00:01", "bg-01":"02:00:00:00:00:02"}
+        return window.captures(ports_for("cascade"), self.folder, macs)
+
+    def test_dead_tcpdump_with_ready_marker_aborts_before_measurement(self):
+        self.early_exit = True
+        with self.assertLogs("command_output", level="ERROR"), self.assertRaises(subprocess.CalledProcessError) as raised:
+            with self.captures():
+                self.fail("A dead capture must not admit the measurement")
+        self.assertEqual(raised.exception.returncode, 23)
+        self.assertIn("fixture capture diagnostic", str(raised.exception))
+        self.assertIn("kc.pcap", str(raised.exception))
+        self.assertEqual((self.folder / "kc.pcap").read_bytes(), b"capture header")
+
+    def test_failed_capture_is_logged_if_measurement_also_fails(self):
+        with self.assertLogs("command_output", level="ERROR") as logged:
+            with self.assertRaisesRegex(ValueError, "source failed"), self.captures():
+                self.processes["kc"].returncode = 23
+                raise ValueError("source failed")
+        self.assertIn("fixture capture diagnostic", "\n".join(logged.output))
+        self.assertIn("kc.pcap", "\n".join(logged.output))
+
+
 class PairedMatrix(unittest.TestCase):
+    def test_child_failure_preserves_exit_code_and_both_streams_in_log_and_receipt(self):
+        program = "import sys; print('port lookup'); print('no such port', file=sys.stderr); sys.exit(2)"
+        with self.assertLogs("command_output", level="ERROR") as log:
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                runtime.run(sys.executable, "-c", program)
+        error = raised.exception
+        self.assertEqual(error.returncode, 2)
+        self.assertEqual(error.stdout.strip(), "port lookup")
+        self.assertEqual(error.stderr.strip(), "no such port")
+        for message in (str(error), log.output[0]):
+            self.assertIn("stdout: port lookup", message)
+            self.assertIn("stderr: no such port", message)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -328,9 +389,12 @@ class FixtureRoute(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        self.roles = ports_for("cascade")
-        self.win = {"topology": "cascade", "generator_invoked": True}
-        project = DESCRIPTORS["cascade"][0]
+        self.configure_route("cascade")
+
+    def configure_route(self, topology):
+        self.roles = ports_for(topology)
+        self.win = {"topology": topology, "generator_invoked": True}
+        project = DESCRIPTORS[topology][0]
         self.target = window.TARGETS[project][2]
         self.ready = dict(project_id=project, macs={"uso-01": self.target})
         self.rows = {bridge: None for bridge, _ in self.roles.values()}
@@ -355,7 +419,8 @@ class FixtureRoute(unittest.TestCase):
             if self.block == bridge:
                 raise ValueError("add failed")
             self.assertIsNone(self.rows[bridge])
-            self.rows[bridge] = (args[1], "static")
+            self.assertIn((bridge, args[1]), self.roles.values())
+            self.rows[bridge] = (str(self.ports[args[1]]), "static")
         else:
             self.assertEqual(cmd, "fdb/del")
             self.assertEqual(self.rows[bridge][1], "static")
@@ -386,6 +451,68 @@ class FixtureRoute(unittest.TestCase):
                 self.assertEqual(all(self.rows.values()), invoked)
             self.assertFalse(any(self.rows.values()))
             self.assertEqual(len(self.calls), 4 if invoked else 0)
+
+    def test_exact_fdb_add_names_and_numeric_readback_on_both_topologies(self):
+        hops = {
+            "cascade": [("br-g0cb5c3a12e", "tap-0cb5c3a12e0"), ("br-s5e9197f58d", "tap-nps-far")],
+            "star": [("br-g868d722a", "tap-868d722a0")],
+        }
+        for topology, expected in hops.items():
+            with self.subTest(topology=topology):
+                self.configure_route(topology)
+                with patch.object(window, "protected", side_effect=self.ovs) as ovs, self.scope():
+                    for bridge, name in expected:
+                        self.assertEqual(self.rows[bridge], (str(self.ports[name]), "static"))
+                commands = [c.args for c in ovs.call_args_list]
+                adds = [i for i, c in enumerate(commands) if c[1] == "fdb/add"]
+                self.assertEqual(
+                    [commands[i] for i in adds],
+                    [("/usr/bin/ovs-appctl", "fdb/add", br, name, "0", self.target) for br, name in expected],
+                )
+                for i, (br, _) in zip(adds, expected):
+                    self.assertEqual(commands[i + 1], ("/usr/bin/ovs-appctl", "fdb/show", br))
+
+    def test_successful_noop_rejects_before_source_and_releases_confirmed_write(self):
+        first, second = self.bridges
+
+        def noop(exe, cmd, *args):
+            if cmd == "fdb/add" and args[0] == second:
+                return ""
+            return self.ovs(exe, cmd, *args)
+
+        with (
+            patch.object(window, "protected", side_effect=noop),
+            self.assertRaisesRegex(ValueError, "static receiver route not confirmed"),
+            self.scope(),
+        ):
+            self.fail("source must not start")
+        restored = json.loads((self.folder / "fdb-restored.json").read_bytes())
+        self.assertEqual(list(restored["added"]), [first])
+        self.assertEqual(restored["removed"], [first])
+        self.assertEqual(restored["errors"], [])
+        self.assertFalse(any(self.rows.values()))
+
+    def test_unavailable_first_readback_releases_verified_static_write(self):
+        first = self.bridges[0]
+        fail_once = True
+
+        def transient_failure(exe, cmd, *args):
+            nonlocal fail_once
+            if cmd == "fdb/show" and args[0] == first and self.rows[first] and fail_once:
+                fail_once = False
+                raise ValueError("readback unavailable")
+            return self.ovs(exe, cmd, *args)
+
+        with (
+            patch.object(window, "protected", side_effect=transient_failure),
+            self.assertRaisesRegex(ValueError, "readback unavailable"),
+            self.scope(),
+        ):
+            self.fail("source must not start")
+        restored = json.loads((self.folder / "fdb-restored.json").read_bytes())
+        self.assertEqual(list(restored["added"]), [first])
+        self.assertEqual(restored["removed"], [first])
+        self.assertFalse(any(self.rows.values()))
 
     def test_second_add_failure_releases_first(self):
         self.block = self.bridges[1]

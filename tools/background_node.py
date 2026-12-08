@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 from uuid import UUID, uuid4, uuid5
+from command_output import checked_output, fail_command
 from live_contract import TBF_RATE_MBPS
 
 
@@ -41,7 +42,7 @@ def running_container(project, node):
     verify_node(project, node)
     if node.get("status") != "started" or not (cid := node["properties"].get("container_id")):
         raise ValueError(f"{NAME}: background container is stopped")
-    container, = json.loads(subprocess.check_output(["docker", "inspect", cid], text=True, timeout=15))
+    container, = json.loads(checked_output(["docker", "inspect", cid], text=True, timeout=15))
     if (container["Id"] != cid or container["Name"] != f"/GNS3.{NAME}.{project}"
             or container["Image"] != IMAGE_ID or not container["State"]["Running"]):
         raise ValueError(f"{NAME}: background container identity changed")
@@ -56,7 +57,7 @@ def source_qdisc(project, node, action="status"):
     command = ["docker", "exec", "-i", cid, "python3", "-I", "-B", "-", action, project,
                node_id(project), cid, mac_address(project), str(TBF_RATE_MBPS)]
     program = Path(__file__).with_name("background_tbf.py").read_bytes()
-    return json.loads(subprocess.check_output(command, input=program, timeout=20))
+    return json.loads(checked_output(command, input=program, timeout=20))
 
 
 def verified_binary(root: Path, artifact=None) -> tuple[bytes, str]:
@@ -80,12 +81,12 @@ def ensure_binary(project, node):
     cid = running_container(project, node)
 
     def run(*cmd):
-        return subprocess.check_output(cmd, text=True, timeout=15).strip()
+        return checked_output(cmd, text=True, timeout=15).strip()
 
     target = "/usr/local/bin/goose-bg-source"
-    test = subprocess.run(["docker", "exec", cid, "test", "-x", target], timeout=15)
+    test = subprocess.run(["docker", "exec", cid, "test", "-x", target], capture_output=True, timeout=15)
     if test.returncode not in (0, 1):
-        test.check_returncode()
+        fail_command(test.returncode, test.args, test.stdout, test.stderr)
     if test.returncode or run("docker", "exec", cid, "sha256sum", target).split()[0] != expected:
         path = root / "runtime" / "goose-bg-source"
         temp = target + "." + uuid4().hex
