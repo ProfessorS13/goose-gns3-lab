@@ -210,7 +210,7 @@ def main():
     parser.add_argument("--wait", type=int, default=90, metavar="SECONDS",
                         help="retry while services and subscriber telemetry settle (0 for one attempt)")
     parser.add_argument("--gns3", default="http://127.0.0.1:80")
-    parser.add_argument("--origin", default="http://127.0.0.1:3181")
+    parser.add_argument("--origin", default="http://127.0.0.1:24632")
     parser.add_argument("--panel", default="http://127.0.0.1:8089")
     parser.add_argument("--install-root", type=Path, default=Path("/opt/gns3-lab-panel"))
     parser.add_argument("--panel-state", type=Path, default=Path("/var/lib/gns3-lab-panel"))

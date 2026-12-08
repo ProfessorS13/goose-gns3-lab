@@ -126,7 +126,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--install", action="store_true")
-    parser.add_argument("--origin", default="http://127.0.0.1:3181")
+    parser.add_argument("--origin", default="http://127.0.0.1:24632")
     parser.add_argument("--gns3", default="http://127.0.0.1:80")
     parser.add_argument("--gns3-python", type=Path, default=Path("/home/gns3/.venv/gns3server-venv/bin/python"))
     parser.add_argument("--source", type=Path, default=Path(__file__).resolve().parents[3])

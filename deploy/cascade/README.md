@@ -51,6 +51,8 @@ curl -fsS http://127.0.0.1:80/v2/projects
 
 ### 3. Доставьте файлы и запустите каскад
 
+Готовый архив для копирования в гостевую систему лежит в этой ветке вместе с контрольной суммой. После скачивания перейдите к командам `scp` и распаковки ниже. [Скачать goose-cascade.tar.gz](https://raw.githubusercontent.com/ProfessorS13/goose-gns3-lab/refs/heads/deploy/portable-nps-cascade/deploy/cascade/download/goose-cascade.tar.gz) · [SHA-256 архива](https://raw.githubusercontent.com/ProfessorS13/goose-gns3-lab/refs/heads/deploy/portable-nps-cascade/deploy/cascade/download/goose-cascade.tar.gz.sha256)
+
 **Быстрый способ — клонировать ветку внутри ВМ.** Следующие команды выполняет `gns3` в SSH-сеансе.
 
 ```bash
@@ -93,6 +95,8 @@ sudo python3 -B deploy/cascade/install.py --install --origin http://127.0.0.1:24
 cd ~/goose-cascade
 sudo python3 -B deploy/cascade/verify.py --wait 120 --origin http://127.0.0.1:24632
 ```
+
+Проверка сравнивает стенд с конфигурацией поставки. Если оператор изменил скорость порта или DataSet, квитанция укажет на расхождение с этим эталоном.
 
 | Что проверить в JSON | Штатное состояние |
 |---|---|

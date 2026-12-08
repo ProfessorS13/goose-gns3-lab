@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -89,6 +90,28 @@ def start(args):
         p for p in projects if p["project_id"] == PROJECT and p["name"] == NAME
     ]
     route = f"projects/{PROJECT}"
+    existing = [] if target["status"] == "closed" else api(args, route + "/nodes")
+    owned = {
+        n["properties"].get("container_id")
+        for n in existing
+        if n["node_type"] == "docker"
+    }
+    active = set(
+        subprocess.check_output(
+            ["docker", "ps", "-q", "--no-trunc"], text=True
+        ).splitlines()
+    )
+    if active - owned:
+        raise ValueError(
+            "A running Docker container belongs to another project or service"
+        )
+    run(
+        "systemctl",
+        "start",
+        NETWORK,
+        "gns3-lab-panel.service",
+        f"gns3-goose-autostart-{PROJECT}.service",
+    )
     if target["status"] == "closed":
         api(args, route + "/open", post=True)
     nodes = api(args, route + "/nodes")
@@ -235,15 +258,21 @@ def install(args, files):
         for name in [*files, "deploy/cascade/payload.json", "RELEASE_MANIFEST.json"]:
             src, dst = ROOT / name, DEST / name
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists() and digest(src) != digest(dst):
+            if dst.is_symlink() or dst.exists() and digest(src) != digest(dst):
                 raise ValueError(f"Installed source differs: {dst}")
             if not dst.exists():
-                shutil.copyfile(src, dst)
-                dst.chmod(
+                mode = (
                     0o755
                     if name.startswith("scripts/") and src.read_bytes()[:2] == b"#!"
                     else 0o644
                 )
+                with tempfile.NamedTemporaryFile(dir=dst.parent) as temp:
+                    with src.open("rb") as source:
+                        shutil.copyfileobj(source, temp)
+                    temp.flush()
+                    os.fchmod(temp.fileno(), mode)
+                    os.fsync(temp.fileno())
+                    os.link(temp.name, dst)
         installed = DEST / "deploy/cascade"
         seed = installed / "state"
         for src in (seed / "configs").rglob("*.json"):
@@ -299,7 +328,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     for name in ("check-files", "install", "start"):
         mode.add_argument("--" + name, action="store_true")
-    parser.add_argument("--origin", default="http://127.0.0.1:3181")
+    parser.add_argument("--origin", default="http://127.0.0.1:24632")
     parser.add_argument("--gns3", default="http://127.0.0.1:80")
     parser.add_argument(
         "--gns3-python",
