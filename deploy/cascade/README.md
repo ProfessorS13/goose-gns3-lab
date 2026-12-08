@@ -51,9 +51,9 @@ curl -fsS http://127.0.0.1:80/v2/projects
 
 ### 3. Доставьте файлы и запустите каскад
 
-Готовый архив для копирования в гостевую систему лежит в этой ветке вместе с контрольной суммой. После скачивания перейдите к командам `scp` и распаковки ниже. [Скачать goose-cascade.tar.gz](https://raw.githubusercontent.com/ProfessorS13/goose-gns3-lab/refs/heads/deploy/portable-nps-cascade/deploy/cascade/download/goose-cascade.tar.gz) · [SHA-256 архива](https://raw.githubusercontent.com/ProfessorS13/goose-gns3-lab/refs/heads/deploy/portable-nps-cascade/deploy/cascade/download/goose-cascade.tar.gz.sha256)
+**Самый короткий путь** — скачать проверенный архив и файл суммы на компьютере, где уже есть доступ к репозиторию. Откройте файл архива в GitHub и нажмите **Download raw file**. Передайте его в новую ВМ командой `scp` ниже, сверив SHA-256. Учётные данные GitHub в госте при таком способе не нужны. [Архив установки](download/goose-cascade.tar.gz) · [SHA-256](download/goose-cascade.tar.gz.sha256)
 
-**Быстрый способ — клонировать ветку внутри ВМ.** Следующие команды выполняет `gns3` в SSH-сеансе.
+**Клонирование внутри ВМ** подходит, если для Git в госте уже настроен доступ к репозиторию. Следующие команды выполняет `gns3` в SSH-сеансе.
 
 ```bash
 cd ~
@@ -62,11 +62,11 @@ cd ~/goose-cascade
 git rev-parse HEAD
 ```
 
-**Для передачи только комплекта установки** соберите архив на хосте из чистого checkout нужного коммита этой ветки. В PowerShell выполните команды ниже из корня репозитория. `bundle.py` помещает в архив файлы по манифесту. Сохраните SHA коммита и архива рядом с результатами установки.
+**Для самостоятельной сборки архива** выполните команды ниже на хосте из корня репозитория. Опубликованный архив экспортирован из коммита `3f4152c4e5d1b64a1ed1f0c1181c17e4dc62f590`. Скрипт берёт из Git только файлы, перечисленные в манифесте. Без параметра `--revision` он экспортирует текущий коммит.
 
 ```powershell
 git rev-parse HEAD
-python -B deploy/cascade/bundle.py ..\goose-cascade.tar.gz
+python -B deploy/cascade/bundle.py ..\goose-cascade.tar.gz --revision 3f4152c4e5d1b64a1ed1f0c1181c17e4dc62f590
 Get-FileHash ..\goose-cascade.tar.gz -Algorithm SHA256
 scp -P 24631 ..\goose-cascade.tar.gz gns3@127.0.0.1:~/goose-cascade.tar.gz
 ```
