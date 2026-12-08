@@ -17,16 +17,19 @@ import time
 
 from background_affinity import calibration_cpus, project_thread_window
 from background_node import ensure_binary
+import live_contract
+from matrix_topology import DESCRIPTORS, ports_for
 from lab_metrics import resource_summary, vm_sample
 from nps_background_calibration import endpoint, snapshot, port_deltas
 from nps_cascade_qos import PROJECT, profile_topology, request
 from project_isolation import run_guard
 
-SOURCE_TAP = "tap-bg-cascade"
-KC = "tap-s5e9197f500"
-USO = ("tap-0cb5c3a12e0", "tap-0cb5c3a12e1", "tap-s5e9197f501")
+_LEGACY_PORTS = ports_for("cascade")
+SOURCE_TAP = _LEGACY_PORTS["bg"][1]
+KC = _LEGACY_PORTS["kc"][1]
+USO = tuple(_LEGACY_PORTS[f"uso{i}"][1] for i in range(1,4))
 BINARY = "/usr/local/bin/goose-bg-source"
-LEVELS = (0, 30, 60, 85, 95)
+LEVELS = tuple(live_contract.LEVELS)
 ENDPOINT_RX_NOTE = (
     "rx_dropped может расти после передачи копии кадра подписчику AF_PACKET. "
     "Поле uso1_rx_nohandler показывает отдельный счётчик Linux в сетевом пространстве УСО-1. "
@@ -415,12 +418,19 @@ def phase(directory, rate, seconds, devices, taps, masks):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--topology", choices=DESCRIPTORS,
+                     help="Select a topology for schema-validated windows. Omitting it retains the historical cascade report.")
     cli.add_argument("--levels", type=int, nargs="+", choices=LEVELS, default=LEVELS)
     cli.add_argument("--seconds", type=int, choices=range(3, 31), default=15)
     cli.add_argument("--repeats", type=int, choices=(1, 2, 3), default=3)
     cli.add_argument("--pin-observers", action="store_true",
                      help="Accepted for compatibility. Calibration always isolates the source vCPU.")
     args = cli.parse_args()
+    if args.topology:
+        from matrix_runner import execute_series, plan_series
+        plan = plan_series(topologies=[args.topology], levels=list(args.levels), repeats=args.repeats, measure_s=args.seconds)
+        execute_series(plan,args.out)
+        return 0
     if Path("/sys/class/dmi/id/product_uuid").read_text().strip() != "f8726c57-99fc-2f42-a55f-fa07ea5569bf":
         raise ValueError("This runner is bound to the audited VM")
     origin = "http://127.0.0.1:3181"

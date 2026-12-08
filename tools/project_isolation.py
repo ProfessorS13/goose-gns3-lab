@@ -1,6 +1,6 @@
 """Exclusive project selection and evidence for measurement runs on a GNS3 VM."""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -258,7 +258,7 @@ class Guard:
 
 @contextmanager
 def run_guard(project_id, evidence_dir, *, gns3=DEFAULT_GNS3, prepare=None, switch=True,
-              qos_panel=measurement_qos.PANEL):
+              qos_panel=measurement_qos.PANEL, series_lease=None):
     project = str(UUID(str(project_id)))
     folder = Path(evidence_dir)
     folder.mkdir(parents=True, exist_ok=True)
@@ -266,7 +266,9 @@ def run_guard(project_id, evidence_dir, *, gns3=DEFAULT_GNS3, prepare=None, swit
     if any((folder/f"project-isolation-{label}.json").exists() for label in ("before","after")):
         raise ValueError("This directory already contains isolation evidence")
     try:
-        with _lease() as helper, ExitStack() as bridge_locks:
+        # A paired series retains the same host-wide flock across project changes
+        # and restoration. Standalone callers still own and release their lease.
+        with (_lease() if series_lease is None else nullcontext(series_lease)) as helper, ExitStack() as bridge_locks:
             guard.helper = helper
             ready = None
             try:

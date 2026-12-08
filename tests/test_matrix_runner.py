@@ -1,0 +1,428 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import live_contract as live
+import matrix_runner as runner
+import matrix_runtime as runtime
+import matrix_window as window
+from matrix_topology import DESCRIPTORS, ports_for
+from test_run_artifact import BINARY, DEVICE, END, KC, NS, START, fixture, trace
+
+
+class FakeRuntime:
+    """No network or shell. All simulated project operations require one owned lease."""
+
+    def __init__(self):
+        self.opened = "cascade"
+        self.owner = None
+        self.actions = []
+        self.fail = None
+
+    @contextlib.contextmanager
+    def lease(self):
+        if self.owner:
+            raise AssertionError("Nested lease")
+        self.owner = object()
+        try:
+            yield self.owner
+        finally:
+            self.owner = None
+
+    def admit(self, lease, initial):
+        assert self.owner is lease and self.opened == initial
+
+    @contextlib.contextmanager
+    def guard(self, name, folder, lease):
+        assert lease is self.owner and self.owner is not None
+        self.actions.append(("guard", name))
+        self.opened = name
+        folder.mkdir(exist_ok=True)
+        for label in ("before", "after"):
+            runner.write_json(folder / f"project-isolation-{label}.json", {"topology": name})
+        yield
+
+    def require_ready(self, name):
+        assert self.opened == name and self.owner
+        return dict(project_id=DESCRIPTORS[name][0], passed=True)
+
+    def console_lock(self, name):
+        assert name == self.opened and self.owner is None
+        return dict(measurement_active=False, blocked=False)
+
+    def measure(self, win, timing, folder, ready, cancelled, notify):
+        assert self.owner and self.opened == win["topology"]
+        if self.opened == self.fail:
+            raise TimeoutError("Mock sampling deadline")
+        self.actions.append(("source" if win["generator_invoked"] else "passive", self.opened))
+        result = fixture(folder, self.opened, win["percent"])
+        return {k: v for k, v in result.items() if k not in ("outcomes", "final_ac5_readback")}
+
+
+class PairedMatrix(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.runtime = FakeRuntime()
+
+    def test_default_dry_run_and_budget(self):
+        with (
+            patch("subprocess.Popen", side_effect=AssertionError("not offline")),
+            patch.object(sys, "argv", ["matrix", "--dry-run"]),
+        ):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                runner.main()
+        lines = out.getvalue().splitlines()
+        self.assertIn("windows=30 switches=30", lines[-2])
+        self.assertIn("windows_s=1140 switches_s=600 total_s=1740", lines[-1])
+        plan = runner.plan_series(topologies=["star", "cascade"])
+        self.assertEqual(len(plan["windows"]), 30)
+        for i in range(0, 30, 2):
+            a, b = plan["windows"][i : i + 2]
+            self.assertEqual((a["topology"], b["topology"]), ("cascade", "star"))
+            self.assertEqual((a["percent"], a["pair"], a["repeat"]), (b["percent"], b["pair"], b["repeat"]))
+            self.assertEqual(a["frame_bytes"], live.MATRIX_FRAME_BYTES)
+            self.assertEqual(a["rate_kbps"], live.matrix_rate_kbps(a["percent"]))
+            self.assertEqual(a["generator_invoked"], a["percent"] > 0)
+
+    def test_invalid_load_or_edited_frame_rejected_before_lease(self):
+        for bad in (96, 110, -5, True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                runner.plan_series(levels=[bad])
+        p = runner.plan_series()
+        p["windows"][0]["frame_bytes"] = 64
+        with patch.object(self.runtime, "lease", side_effect=AssertionError), self.assertRaises(ValueError):
+            runner.execute_series(p, self.folder, runtime=self.runtime)
+        self.assertFalse((self.folder / "matrix-index.json").exists())
+
+    def test_all_window_receipts_share_lease_and_restore(self):
+        plan = runner.plan_series(levels=[0, 30], repeats=1, measure_s=2)
+        index = runner.execute_series(plan, self.folder, runtime=self.runtime)
+        self.assertEqual(
+            self.runtime.actions,
+            [
+                ("guard", "cascade"),
+                ("passive", "cascade"),
+                ("guard", "star"),
+                ("passive", "star"),
+                ("guard", "cascade"),
+                ("source", "cascade"),
+                ("guard", "star"),
+                ("source", "star"),
+                ("guard", "cascade"),
+            ],
+        )
+        self.assertFalse(self.runtime.owner)
+        self.assertEqual(index["status"], "warn")
+        self.assertEqual(len(index["windows"]), 4)
+        for win in index["windows"]:
+            rec = json.loads((self.folder / win["artifact"]["path"]).read_bytes())
+            self.assertEqual(len(rec), 8)
+            self.assertEqual(rec["background"]["generator_invoked"], bool(win["percent"]))
+        self.assertFalse(
+            json.loads((self.folder / index["final_ac5_readback"]["path"]).read_bytes())["console_lock"][
+                "blocked"
+            ]
+        )
+
+    def test_star_timeout_restores_cascade_with_same_lease(self):
+        self.runtime.fail = "star"
+        plan = runner.plan_series(levels=[0], repeats=1, measure_s=2)
+        with self.assertRaises(TimeoutError):
+            runner.execute_series(plan, self.folder, runtime=self.runtime)
+        index = json.loads((self.folder / "matrix-index.json").read_bytes())
+        self.assertEqual(index["status"], "failed")
+        self.assertEqual(self.runtime.opened, "cascade")
+        self.assertIsNone(self.runtime.owner)
+        self.assertTrue((self.folder / index["restoration"]["path"]).is_file())
+
+    def test_cancellation_restores_cascade_from_stationary_star(self):
+        plan = runner.plan_series(topologies=["star"], levels=[0], repeats=1, measure_s=2, stationary=True)
+        self.assertEqual(plan["switches"], 1)
+        self.runtime.opened = "star"
+        with (
+            patch.object(self.runtime, "measure", side_effect=InterruptedError),
+            self.assertRaises(InterruptedError),
+        ):
+            runner.execute_series(plan, self.folder, runtime=self.runtime)
+        self.assertEqual(self.runtime.opened, "cascade")
+        idx = json.loads((self.folder / "matrix-index.json").read_bytes())
+        self.assertEqual(idx["status"], "cancelled")
+        self.assertIsNone(self.runtime.owner)
+
+    def test_closed_project_preflight_never_takes_lease_or_opens_project(self):
+        with (
+            patch.object(runtime, "guest_uuid", return_value=str(runtime.DEV)),
+            patch.object(runtime, "panel_lock", return_value=dict(status_known=True, blocked=False)),
+            patch.object(runtime.isolation, "_lease", side_effect=AssertionError("read-only")),
+            patch.object(
+                runtime.isolation,
+                "_api",
+                return_value=[dict(project_id=DESCRIPTORS["cascade"][0], status="opened")],
+            ) as api,
+        ):
+            row = runtime.preflight("star")
+            api.assert_called_once_with(runtime.isolation.DEFAULT_GNS3, "")
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["opened_projects"], [DESCRIPTORS["cascade"][0]])
+
+    def test_readback_uses_kernel_class_and_qdisc_options_without_counters(self):
+        role = {"kc": ("br0", "tap0")}
+        q = [
+            dict(
+                kind="htb",
+                root=True,
+                options={"direct_packets_stat": 5},
+                bytes=11,
+                packets=1,
+                drops=0,
+                overlimits=4,
+            )
+        ]
+        q.extend(
+            dict(
+                kind="bfifo",
+                parent="10:" + str(i + 1),
+                options={"limit": 8192},
+                bytes=50,
+                packets=2,
+                drops=0,
+                overlimits=0,
+            )
+            for i in range(4)
+        )
+        with (
+            patch.object(window, "run", side_effect=[json.dumps(q), "[]"]),
+            patch("pathlib.Path.read_text", return_value="12"),
+        ):
+            a = window.queue_snapshot(role)
+        q[2].update(packets=3, overlimits=1)
+        with (
+            patch.object(window, "run", side_effect=[json.dumps(q), "[]"]),
+            patch("pathlib.Path.read_text", return_value="12"),
+        ):
+            b = window.queue_snapshot(role)
+        self.assertEqual(a["qdisc_config_hash"], b["qdisc_config_hash"])
+        self.assertEqual(window.deltas(a, b)["kc"]["bands"]["Q1"]["overlimits"], 1)
+        q[2]["options"]["limit"] += 1
+        with (
+            patch.object(window, "run", side_effect=[json.dumps(q), "[]"]),
+            patch("pathlib.Path.read_text", return_value="12"),
+        ):
+            c = window.queue_snapshot(role)
+        with self.assertRaises(ValueError):
+            window.deltas(a, c)
+
+    def test_baseline_requires_passive_evidence_both_sides_and_both_witnesses(self):
+        for alias in ("star", "cascade"):
+            self.assertEqual(len(ports_for(alias)), 5 if alias == "star" else 7)
+        bounds = {}
+        for role in ("offered", "delivered", "witness2", "witness3"):
+            trace(self.folder, role, [])
+            bounds[role] = {"capture_drops": 0}
+        ready = {"macs": {"bg-01": "02:42:00:00:00:01", "uso-01": "02:42:00:00:00:02"}}
+        result, witnesses = window.background(
+            self.folder, dict(generator_invoked=False, rate_kbps=0), 2, 0, 2 * 10**9, ready, bounds
+        )
+        for side in ("offered", "delivered"):
+            self.assertEqual(result[side]["l2_bytes"], 0)
+            self.assertEqual(result[side]["frames"], 0)
+        self.assertFalse(result["generator_invoked"])
+        self.assertEqual([w["matching_bg_frames"] for w in witnesses], [0, 0])
+
+    def test_telemetry_bins_actual_fields_and_rejections(self):
+        ready = {"containers": {f"uso-0{i}": str(i) for i in range(1, 4)}}
+        init = {"log": "/fixture.log", "sample": {"offset": 100, "latest": {}}}
+
+        def fetch(cid, *args):
+            if not args:
+                return init
+            return dict(
+                offset=120,
+                mono_ns=1002000000,
+                mismatch_times={"kc01.commands": [999, 1001, 2000] if args[-1] == 100 else []},
+                latest={
+                    s: dict(rx_ms=999, tal_ms=3000, sqNum=10, stNum=2, status="active")
+                    for s in runtime.STREAMS
+                },
+            )
+
+        with patch.object(window, "probe", side_effect=fetch), patch.object(window, "wait_until"):
+            sampler = window.Telemetry(ready)
+            sampler.observe(1000000000, 1, threading.Event())
+            series = sampler.finish(self.folder)["pairs"]
+        self.assertEqual(len(series), 6)
+        for key, row in series.items():
+            self.assertEqual(row["timeline"][0]["age_ms"], 3)
+            self.assertEqual(row["timeline"][0]["sqNum"], 10)
+            self.assertEqual(row["confrev_mismatches"], int(key.endswith("commands")))
+
+    def test_acquire_zero_reads_six_wire_pairs_without_invoking_source_or_adding_routes(self):
+        project = DESCRIPTORS["star"][0]
+        ready = dict(
+            project_id=project,
+            elf_sha256=BINARY,
+            device_elf_sha256=DEVICE,
+            kc01_sha256=KC["star"],
+            macs={"bg-01": "02:00:00:00:00:01", "uso-01": window.TARGETS[project][2]},
+        )
+        doc = fixture(self.folder, "star", 0)
+        plan = runner.plan_series(topologies=["star"], levels=[0], repeats=1, measure_s=2, stationary=True)
+        queue = dict(ports=doc["queues"]["ports"], qdisc_config_hash="b" * 64)
+        row = dict(
+            expected_egress_verified=False, expected_egress_role="uso1", ofports={"uso1": 3}, observed=[]
+        )
+        bounds = dict.fromkeys(
+            ("kc", "uso1", "uso2", "uso3"),
+            dict(start_mono_ns=str(START - NS), end_mono_ns=str(END + 2 * NS), capture_drops=0),
+        )
+        for role in ("offered", "delivered", "witness2", "witness3"):
+            trace(self.folder, role, [])
+            bounds[role] = {"capture_drops": 0}
+        orig_read_text = Path.read_text
+
+        def io_read(path, *args, **kw):
+            if path.name == "boot_id":
+                return "00000000-0000-4000-8000-000000000001"
+            return orig_read_text(path, *args, **kw)
+
+        times = [dict(mono_ns=x, wall_ns=x, span_ns=42) for x in (START - NS, END + 2 * NS)]
+        phases = []
+        with (
+            patch.object(window, "protected", side_effect=AssertionError("OVS write")),
+            patch.object(window, "source_window", side_effect=AssertionError("Source called for zero")),
+            patch.object(window, "fdb_state", return_value={"br-star": row}),
+            patch.object(window, "captures", return_value=contextlib.nullcontext(bounds)),
+            patch.object(window, "queue_snapshot", return_value=queue),
+            patch.object(window, "git_head", return_value="c" * 40),
+            patch.object(window, "Telemetry") as telem,
+            patch.object(window, "wait_until"),
+            patch.object(window.time, "monotonic_ns", return_value=START),
+            patch.object(window, "clock_pair", side_effect=times),
+            patch.object(Path, "read_text", io_read),
+        ):
+            telem.return_value.clocks = []
+            telem.return_value.finish.return_value = doc["telemetry"]
+            result = window.acquire(
+                plan["windows"][0], plan["timing"], self.folder, ready, threading.Event(), phases.append
+            )
+        self.assertEqual(phases, ["settle", "measure", "rx-tail", "queues", "cooldown"])
+        self.assertFalse(result["background"]["generator_invoked"])
+        for side in ("offered", "delivered"):
+            self.assertEqual(result["background"][side]["frames"], 0)
+        pairs = result["goose_transport"]["pairs"]
+        self.assertEqual(len(pairs), 6)
+        self.assertTrue(all(row["matched"] == 4 and row["lost"] == 0 for row in pairs.values()))
+
+
+class FixtureRoute(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.roles = ports_for("cascade")
+        self.win = {"topology": "cascade", "generator_invoked": True}
+        project = DESCRIPTORS["cascade"][0]
+        self.target = window.TARGETS[project][2]
+        self.ready = dict(project_id=project, macs={"uso-01": self.target})
+        self.rows = {bridge: None for bridge, _ in self.roles.values()}
+        self.ports = {tap: i for i, (_, tap) in enumerate(self.roles.values(), 1)}
+        self.bridges = sorted(self.rows)
+        self.calls = []
+        self.block = None
+
+    def ovs(self, exe, cmd, *args):
+        if cmd == "get":
+            _, tap, _ = args
+            return str(self.ports[tap])
+        bridge = args[0]
+        self.assertIn(bridge, self.rows)
+        if cmd == "fdb/show":
+            output = "port VLAN MAC Age\n LOCAL 0 da:c4:ab:d2:39:49 289\n 3 0 02:42:fc:d6:1c:00 0\n"
+            row = self.rows[bridge]
+            return output + (f"{row[0]} 0 {self.target} {row[1]}\n" if row else "")
+        self.calls.append([cmd, *args])
+        self.assertEqual(args[-2:], ("0", self.target))
+        if cmd == "fdb/add":
+            if self.block == bridge:
+                raise ValueError("add failed")
+            self.assertIsNone(self.rows[bridge])
+            self.rows[bridge] = (args[1], "static")
+        else:
+            self.assertEqual(cmd, "fdb/del")
+            self.assertEqual(self.rows[bridge][1], "static")
+            self.rows[bridge] = None
+
+    def scope(self):
+        return window.fixture_route(self.win, self.ready, self.folder, self.roles)
+
+    def test_idle_only_adds_missing_and_never_touches_existing_dynamic(self):
+        pre_bridge, pre_tap = self.roles["uso1"]
+        preexisting = (str(self.ports[pre_tap]), "8")
+        self.rows[pre_bridge] = preexisting
+        with patch.object(window, "protected", side_effect=self.ovs):
+            with self.scope():
+                self.assertTrue(all(self.rows.values()))
+                self.assertEqual(self.rows[pre_bridge], preexisting)
+            self.assertEqual(self.rows[pre_bridge], preexisting)
+        self.assertEqual([c[0] for c in self.calls], ["fdb/add", "fdb/del"])
+        self.assertFalse(any(c[1] == pre_bridge for c in self.calls))
+        restored = json.loads((self.folder / "fdb-restored.json").read_bytes())
+        self.assertEqual(restored["errors"], [])
+        self.assertEqual(restored["removed"], [self.calls[0][1]])
+
+    def test_normal_two_bridge_route_and_passive_baseline(self):
+        for invoked in (False, True):
+            self.win["generator_invoked"] = invoked
+            with patch.object(window, "protected", side_effect=self.ovs), self.scope():
+                self.assertEqual(all(self.rows.values()), invoked)
+            self.assertFalse(any(self.rows.values()))
+            self.assertEqual(len(self.calls), 4 if invoked else 0)
+
+    def test_second_add_failure_releases_first(self):
+        self.block = self.bridges[1]
+        with (
+            patch.object(window, "protected", side_effect=self.ovs),
+            self.assertRaisesRegex(ValueError, "add failed"),
+            self.scope(),
+        ):
+            self.fail("source must not start")
+        self.assertFalse(any(self.rows.values()))
+        self.assertEqual([c[0] for c in self.calls], ["fdb/add", "fdb/add", "fdb/del"])
+
+    def test_conflicting_preexisting_entry_and_unexpected_target_block_all_writes(self):
+        self.rows[self.bridges[-1]] = ("LOCAL", "19")
+        with (
+            patch.object(window, "protected", side_effect=self.ovs),
+            self.assertRaisesRegex(ValueError, "conflicts"),
+            self.scope(),
+        ):
+            self.fail("source must not start")
+        self.ready["macs"]["uso-01"] = "02:00:00:00:00:02"
+        with (
+            patch.object(window, "protected", side_effect=AssertionError),
+            self.assertRaisesRegex(ValueError, "Unexpected"),
+            self.scope(),
+        ):
+            self.fail("source must not start")
+        self.assertEqual(self.calls, [])
+
+    def test_changed_entry_is_preserved_and_other_bridge_is_cleaned(self):
+        first, changed = self.bridges
+        with (
+            patch.object(window, "protected", side_effect=self.ovs),
+            self.assertRaisesRegex(ValueError, "preserved"),
+            self.scope(),
+        ):
+            self.rows[changed] = ("29", "0")
+        self.assertEqual(self.rows[changed], ("29", "0"))
+        self.assertIsNone(self.rows[first])
+        self.assertEqual([c[1] for c in self.calls if c[0] == "fdb/del"], [first])

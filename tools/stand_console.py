@@ -80,7 +80,7 @@ def background_detail(project, node, peers, locked):
     target = peers.get(target_id)
     data = {"target_node_id": target_id, "target_name": target["name"] if target else None,
             "pcp": NPS_PCP, "vid": 0, "frame_bytes": NPS_FRAME_BYTES, "limit_bps": None,
-            "source": "profile", "state": "unknown", "qdisc": None}
+              "source": "profile", "state": "unknown", "qdisc": None, "generator_count": None}
     if node["status"] != "started":
         data["state"] = "stopped"
         return data
@@ -106,6 +106,7 @@ def background_detail(project, node, peers, locked):
             command = columns[1:]
             if Path(command[0]).name == "goose-bg-source":
                 sources.append(command)
+        data["generator_count"] = len(sources)
         if not sources:
             data["state"] = "idle"
         else:

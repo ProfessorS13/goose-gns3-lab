@@ -1,0 +1,201 @@
+"""Generate and validate one versioned, evidence-backed GOOSE measurement result."""
+from functools import lru_cache
+import hashlib
+import json
+import math
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+
+import live_contract as live
+
+SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas/run.schema.json"
+SCHEMA_VERSION = "1.0.0"
+
+
+def evidence(path, root=None):
+    """Fingerprint the exact bytes archived with a window (including large PCAPs)."""
+    path = Path(path)
+    name = path.relative_to(root).as_posix() if root is not None else path.name
+    with path.open("rb") as file:
+        sha = hashlib.file_digest(file, "sha256").hexdigest()
+    return {"path": name, "sha256": sha}
+
+
+@lru_cache(maxsize=1)
+def _validator():
+    schema = json.loads(SCHEMA_PATH.read_bytes())
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, format_checker=FormatChecker())
+
+
+def _evidence_refs(value):
+    if isinstance(value, dict):
+        if set(value) == {"path", "sha256"}:
+            yield value
+        else:
+            for v in value.values():
+                yield from _evidence_refs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _evidence_refs(v)
+
+
+def _require(condition, error):
+    if not condition:
+        raise ValueError(error)
+
+
+def _observation_complete(obs, window):
+    start = int(window["measure_start_mono_ns"])
+    duration = window["measure_s"]
+    rows = obs["timeline"]
+    bins = [(int(r["mono_ns"]) - start) // 10**9 for r in rows]
+    return (bins == list(range(duration)) and obs["all_active"] is True
+            and all(r["status"] == "active" and r["age_ms"] is not None and r["tal_ms"] is not None
+                    and r["age_ms"] < r["tal_ms"] and r["stNum"] is not None and r["sqNum"] is not None for r in rows))
+
+
+def _outcomes(metadata, background, queues, fdb, goose_transport, telemetry, final_ac5_readback):
+    rules = []
+    def rule(name, scope, value, operator, threshold, unit, proof, severity="fail"):
+        if value is None:
+            ok = False
+        elif operator == "==":
+            ok = value == threshold
+        elif operator == "<=":
+            ok = value <= threshold
+        else:
+            ok = value >= threshold
+        rules.append({"id": name, "scope": scope, "status": "pass" if ok else severity, "value": value,
+                      "operator": operator, "threshold": threshold, "unit": unit, "evidence": proof,
+                      "reason": f"{name}: {value} {operator} {threshold} {unit}"})
+
+    gos = goose_transport
+    pair_rows = list(gos["pairs"].values())
+    proof = next(iter(gos["evidence"]), None)
+    rule("clock", "validity", int(gos["clock"]["suitable_for_latency"]), "==", 1, "boolean", gos["clock"]["evidence"])
+    rule("complete_pairs", "validity", sum(p["coverage"] == "complete" and bool(p["tx"]) for p in pair_rows),
+         "==", len(pair_rows), "pairs", proof)
+    capture_drops = [b["capture_drops"] for b in gos["capture_bounds"].values()]
+    rule("capture_drops", "validity", None if None in capture_drops else sum(capture_drops), "==", 0, "frames", proof)
+    for field in ("ambiguous", "censored", "rx_only", "lost", "duplicates"):
+        values = [p[field] for p in pair_rows]
+        value = sum(values) if None not in values else None
+        rule("goose_" + field, "performance" if field in ("lost", "duplicates") else "validity",
+             value, "==", 0, "frames", proof)
+    tags = [v for p in pair_rows for v in p["unexpected_tag"].values()]
+    rule("goose_unexpected_tag", "performance", None if None in tags else sum(tags), "==", 0, "observations", proof)
+    percentiles = [p["latency_ms"]["p99"] for p in pair_rows]
+    rule("worst_p99", "performance", max(percentiles) if None not in percentiles else None,
+         "<=", 1, "ms", proof, "warn")
+    rule("p99_sample_size", "validity", min(p["latency_ms"]["n"] for p in pair_rows),
+         ">=", 100, "frames/pair", proof, "warn")
+    on_time = [p["delivered_by_ms"]["3"] / p["tx"] for p in pair_rows if p["tx"] and p["delivered_by_ms"]["3"] is not None]
+    rule("within_3ms_worst", "performance", min(on_time) if len(on_time) == len(pair_rows) else None,
+         "==", 1, "fraction", proof, "warn")
+
+    window = metadata["window"]
+    observations = list(telemetry["pairs"].values())
+    rule("telemetry_coverage", "validity", sum(_observation_complete(o, window) for o in observations),
+         "==", len(pair_rows), "active_pairs", telemetry["evidence"])
+    rule("confrev_mismatches", "validity", sum(o["confrev_mismatches"] for o in observations),
+         "==", 0, "observations", telemetry["evidence"])
+    bproof = next(iter(background["evidence"]), None)
+    pacing = background["pacing"]
+    rate = metadata["rate_l2_mbps"]
+    indices = [v["index"] for v in pacing["seconds"] if v["offered_l2_mbps"] is not None and v["delivered_l2_mbps"] is not None]
+    rule("full_pacing_seconds", "validity", int(indices == list(range(window["measure_s"]))),
+         "==", 1, "boolean", bproof)
+    if rate:
+        average = pacing["mean_offered_l2_mbps"]
+        delta = abs(average / rate - 1) * 100 if average is not None else None
+        rule("mean_offered_error", "validity", delta, "<=", 5, "percent", bproof)
+        seconds = [s["offered_l2_mbps"] for s in pacing["seconds"]]
+        worst = (max(abs(v / rate - 1) * 100 for v in seconds)
+                 if seconds and None not in seconds else None)
+        rule("max_offered_error", "validity", worst, "<=", 5, "percent", bproof)
+        rule("background_pcp0", "validity", pacing["pcp0_fraction"], "==", 1, "fraction", bproof)
+        clean_path = fdb["expected_egress_verified"] is True and fdb["zero_flood"] is True
+        rule("expected_unicast_path", "validity", int(clean_path), "==", 1, "boolean", fdb["after"])
+    else:
+        for side in ("offered","delivered"):
+            total = background[side]
+            rule("baseline_" + side, "validity", total["frames"] if total else None, "==", 0, "frames", bproof)
+    for side, counts in pacing["seq64"].items():
+        for key in ("gaps", "duplicates"):
+            rule("seq64_" + side + "_" + key, "validity" if side == "offered" else "performance",
+                 counts[key], "==", 0, "frames", bproof)
+
+    witnessed = fdb["witnesses"]
+    witnesses_ok = ({w["port_role"] for w in witnessed} == {"uso2","uso3"}
+                    and all(w["complete"] is True and w["capture_drops"] == 0 for w in witnessed))
+    rule("witness_coverage", "validity", int(witnesses_ok), "==", 1, "boolean", fdb["after"])
+    flooded = [w["matching_bg_frames"] for w in witnessed]
+    rule("unicast_flood", "performance", None if None in flooded else sum(flooded), "==", 0, "frames", fdb["after"])
+    ports = queues["ports"]
+    bands = [p["bands"] for p in ports.values()]
+    if metadata["qos_profile"]["qos_enabled"]:
+        for name in ("Q0", "Q1", "Q2", "Q3"):
+            drops = [b[name]["drops"] for b in bands if b.get(name) is not None]
+            value = sum(drops) if len(drops) == len(ports) else None
+            severity = "warn" if rate > 85 and name != "Q0" else "fail"
+            rule(name + "_drops", "performance", value, "==", 0, "frames", queues["after"], severity)
+    else:
+        roots = [p["root"]["drops"] for p in ports.values() if p["root"] is not None]
+        rule("root_drops", "performance", sum(roots) if len(roots) == len(ports) else None, "==", 0, "frames", queues["after"])
+    rule("AC5", "restoration", int(final_ac5_readback["status"] == "pass" and final_ac5_readback["summary"] is not None),
+         "==", 1, "boolean", final_ac5_readback["summary"])
+    states = {r["status"] for r in rules}
+    return {"overall": "fail" if "fail" in states else "warn" if "warn" in states else "pass", "rules": rules}
+
+
+def validate_run(document, directory=None):
+    """Reject schema, scientific-accounting or optional evidence-integrity errors."""
+    json.dumps(document, allow_nan=False)
+    error = next(_validator().iter_errors(document), None)
+    if error is not None:
+        raise ValueError(f"{error.json_path}: {error.message}")
+    m = document["metadata"]
+    w = m["window"]
+    _require(int(w["measure_end_mono_ns"]) - int(w["measure_start_mono_ns"]) == w["measure_s"] * 10**9,
+             "Monotonic measurement bounds disagree with duration")
+    kbps = live.matrix_rate_kbps(m["port_percent"])
+    live.validate_live(kbps, m["frame_bytes"], live.PCP, w["measure_s"])
+    _require(math.isclose(m["rate_l1_mbps"] * 1000, live.rate_l1_kbps(kbps, m["frame_bytes"]))
+             and m["rate_l2_mbps"] * 1000 == kbps, "Live contract rates disagree with metadata")
+    bg = document["background"]
+    for side in ("offered","delivered"):
+        total = bg[side]
+        if total is not None:
+            _require(total["l1_bytes"] == total["l2_bytes"] + live.L1_OVERHEAD_BYTES * total["frames"],
+                     f"{side}: L1 byte count disagrees with L2 byte count")
+    gos = document["goose_transport"]
+    _require(gos["clock_source"] == gos["clock"]["source"], "GOOSE clock evidence disagrees")
+    _require(gos["rx_followup_ms"] == w["rx_tail_s"] * 1000, "GOOSE RX follow-up differs from window")
+    for name,p in gos["pairs"].items():
+        if p["coverage"] == "complete":
+            _require(p["tx"] == p["matched"] + p["lost"] + p["ambiguous"] + p["censored"], name + ": inconsistent TX cohort")
+            _require(not any(p["kernel_capture_drops"].values()), name + ": claimed complete coverage with capture drops")
+    refs = {}
+    for ref in _evidence_refs(document):
+        digest = refs.setdefault(ref["path"],ref["sha256"])
+        _require(digest == ref["sha256"], "Conflicting SHA-256 for evidence: " + ref["path"])
+    for ref, sha in refs.items():
+        relative = Path(ref)
+        _require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in ref and ":" not in ref,
+                 "Evidence path must be relative to the run")
+        if directory is not None:
+            base = Path(directory).resolve()
+            path = (base / relative).resolve()
+            _require(path.is_relative_to(base) and path.is_file() and evidence(path,base)["sha256"] == sha,
+                     "Missing or changed evidence: " + ref)
+    fields = {k:v for k,v in document.items() if k != "outcomes"}
+    _require(document["outcomes"] == _outcomes(**fields), "Recorded outcomes differ from measured fields")
+    return document
+
+
+def render_run(*, metadata, background, queues, fdb, goose_transport, telemetry, final_ac5_readback):
+    blocks = dict(metadata=metadata, background=background, queues=queues, fdb=fdb,
+                  goose_transport=goose_transport, telemetry=telemetry, final_ac5_readback=final_ac5_readback)
+    return validate_run(dict(**blocks, outcomes=_outcomes(**blocks)))

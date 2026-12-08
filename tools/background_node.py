@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 from uuid import UUID, uuid4, uuid5
+from live_contract import TBF_RATE_MBPS
 
 
 STAR = "70513301-9584-4153-8d63-efad9f24c7f8"
@@ -53,7 +54,7 @@ def source_qdisc(project, node, action="status"):
     if action not in {"status", "ensure", "restore"}:
         raise ValueError("Unknown source qdisc action")
     command = ["docker", "exec", "-i", cid, "python3", "-I", "-B", "-", action, project,
-               node_id(project), cid, mac_address(project)]
+               node_id(project), cid, mac_address(project), str(TBF_RATE_MBPS)]
     program = Path(__file__).with_name("background_tbf.py").read_bytes()
     return json.loads(subprocess.check_output(command, input=program, timeout=20))
 

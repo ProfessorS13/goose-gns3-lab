@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sqlite3
 import tempfile
@@ -25,6 +26,9 @@ from uuid import UUID, uuid4
 from zipfile import BadZipFile
 
 import background_node as bg
+import live_background
+import live_contract
+from live_jobs import Jobs, plan as live_plan
 from capture_goose_taps import GOOSE_FILTER
 from config_core import canonical_bytes, project_hash, validate
 from lab_catalog import project_catalog, project_topology, redundancy_projects
@@ -1898,6 +1902,7 @@ class Panel:
 
 def handler(args, contexts):
     panels = {panel.args.project: panel for panel in contexts}
+    live_jobs = Jobs(panels)
     origin = args.origin
     saved_review = SavedReview()
     activation_lock = Lock()
@@ -1952,6 +1957,8 @@ def handler(args, contexts):
                 return self.reply(403, {"error": "Источник запроса запрещён."})
             address = urlsplit(self.path)
             parts = address.path.strip("/").split("/")
+            if not save and parts in (["api", "live-contract"], ["panel", "api", "live-contract"]):
+                return self.reply(200, live_contract.specification())
             if not save and (parts == ["panel", "projects"] or
                              len(parts) == 3 and parts[0] == "panel" and parts[2] == "topology"):
                 try:
@@ -1978,6 +1985,36 @@ def handler(args, contexts):
                                         "can_activate": provisioning.is_file()})
             self.panel = panel
             try:
+                tail = parts[2:]
+                if not save and tail == ["live-contract"]:
+                    return self.reply(200, live_contract.specification())
+                if panel.args.project in bg.PORTS:
+                    if tail == ["background-profile"]:
+                        if save:
+                            def save_source(body):
+                                with live_jobs.admission_check(panel), stand_console.shared_lease():
+                                    saved = live_background.save_profile(panel, body)
+                                return dict(saved, runtime=live_background.runtime(panel), lock=live_jobs.lock_state(panel))
+                            return self.topology_action(save_source)
+                        return self.reply(200, {"profile":live_background.profile(panel),
+                                                "runtime":live_background.runtime(panel),"lock":live_jobs.lock_state(panel)})
+                    if not save and tail == ["live-preflight"]:
+                        return self.reply(200, live_jobs.preflight(panel))
+                    if save and tail == ["live-plan"]:
+                        return self.topology_action(lambda body: live_plan(panel, body))
+                    if tail == ["live-runs"]:
+                        if save:
+                            return self.topology_action(lambda body: live_jobs.start(panel, body))
+                        return self.reply(200, live_jobs.state(panel))
+                    if len(tail) == 3 and tail[0] == "live-runs":
+                        ident = UUID(tail[1]).hex
+                        if save and tail[2] == "stop":
+                            return self.topology_action(lambda body: live_jobs.stop(ident), max_bytes=64)
+                        if not save:
+                            path = live_jobs.artifact(panel, ident, tail[2])
+                            if tail[2] in ("report","json"):
+                                return self.reply(200, json.loads(path.read_bytes()))
+                            return self.download_artifact(path, path.name, path.stat().st_size)
                 history_prefix = ["panel", panel.args.project, "history"]
                 if not save and parts[:3] == history_prefix:
                     history = History(panel.args.state, panel.args.project)
@@ -2057,14 +2094,15 @@ def handler(args, contexts):
                             if preview:
                                 validate()
                                 return prepare()
-                            return panel.scenario_runs.begin(saved, traffic, validate=validate,
-                                                             prepare=prepare if prepared else None, deadlines=deadlines)
+                            return live_jobs.legacy_start(panel, lambda: panel.scenario_runs.begin(
+                                saved, traffic, validate=validate, prepare=prepare if prepared else None, deadlines=deadlines))
                         return self.topology_action(play)
                     raise LookupError("Маршрут сценария не найден.")
                 runs_prefix = ["panel", panel.args.project, "scenario-runs"]
                 if parts[:3] == runs_prefix:
                     if save and parts[3:] == ["manual"]:
-                        return self.topology_action(panel.scenario_runs.begin_manual, max_bytes=64)
+                        return self.topology_action(lambda body: live_jobs.legacy_start(
+                            panel, lambda: panel.scenario_runs.begin_manual(body)), max_bytes=64)
                     if not save and len(parts) == 3:
                         return self.reply(200, {"run": panel.scenario_runs.status()})
                     if not save and len(parts) == 4:
@@ -2329,6 +2367,9 @@ def handler(args, contexts):
             address = urlsplit(self.path)
             parts = address.path.strip("/").split("/")
             strict = parse_qs(address.query).get("stand") == ["1"]
+            if len(parts) >= 3 and parts[2] in {"live-runs", "live-plan", "background-profile"}:
+                # These operations own their appropriate lease, or perform a pure calculation.
+                return self.process(True)
             panel = panels.get(parts[1]) if len(parts) >= 3 and parts[0] == "panel" else None
             ordinary_ovs = panel and panel.args.project in bg.PORTS and (
                 parts[2:] in (["project-qos"], ["common-qos"]) or
@@ -2348,6 +2389,7 @@ def handler(args, contexts):
             if str(code) not in {"200", "204"}:
                 super().log_request(code, size)
 
+    Handler.live_jobs = live_jobs
     return Handler
 
 
@@ -2416,7 +2458,16 @@ def main():
     contexts = project_contexts(args)
     for context in contexts:
         context.restore_ovs_ports()
-    with ThreadingHTTPServer((args.listen, args.port), handler(args, contexts)) as server:
+    request_handler = handler(args, contexts)
+    with ThreadingHTTPServer((args.listen, args.port), request_handler) as server:
+        # Keep the readback routes available while a worker restores the cascade.
+        def finish():
+            request_handler.live_jobs.shutdown()
+            server.shutdown()
+        def interrupt(signum, frame):
+            Thread(target=finish, name="GOOSE panel shutdown", daemon=True).start()
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            signal.signal(sig, interrupt)
         server.serve_forever()
 
 

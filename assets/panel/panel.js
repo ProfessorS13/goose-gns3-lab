@@ -1800,7 +1800,7 @@
     ["stand", "Настройка стенда"],
     ["tests", "Сценарии и испытания"], ["analysis", "Анализ"], ["metrics", "Метрики"]]);
   const routeKeys = ["lab", "labRun", "labTab", "labScenario", "labMode", "labCompare", "labLeft", "labRight",
-    "t1", "t2", "flow", "device", "page", "labObject", "labPort"];
+    "t1", "t2", "flow", "device", "page", "labObject", "labPort", "labLive"];
   const runPhases = {starting: "Запуск узлов", preparing: "Подготовка и захват", running: "Проигрывание",
     recording: "Сохранение результатов", stopping: "Остановка узлов", analyzing: "Расчёт доставки", completed: "Завершён",
     failed: "Ошибка прогона", cancelled: "Остановлен оператором"};
@@ -1942,12 +1942,21 @@
     if (!topology) closeInspector();
     if (page === "stand") {
       const stand = window.GooseStand.mount(content, {project, objectId:params.get("labObject"),port:params.get("labPort"),
+        readContract:signal=>call("/api/live-contract",undefined,signal),
         call:(path,data,signal) => call(endpoint + path,data,signal)});
       workspace.stand = stand;
       workspace.cleanup = stand.dispose;
     }
     if (page === "tests") {
       if (params.get("labMode") === "manual") openManualRecording(project, content);
+      else if (!legacyEditor && params.get("labMode") !== "edit" && window.GooseLive.projects[project]) {
+        const controller = new AbortController();
+        const request = (path, body) => call(endpoint+"/panel/"+project+path,body,
+          AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]));
+        const dispose = window.GooseLive.scenarios(content,{project,request,workspaceUrl,
+          initialScenario:params.get("labScenario"),readContract:()=>call("/api/live-contract",undefined,controller.signal)});
+        workspace.cleanup=()=>{dispose();controller.abort();};
+      }
       else openScenarios(project, content, !legacyEditor && params.get("labMode") !== "edit", params.get("labScenario"));
     }
     if (page === "metrics") {
@@ -1955,7 +1964,13 @@
     }
     if (page === "analysis") {
       const run = params.get("labRun");
-      if (params.get("labCompare") === "1") openRunComparison(project, content, params);
+      if (window.GooseLive.projects[project] && /^[a-f0-9]{32}$/.test(params.get("labLive") || "")) {
+        const controller=new AbortController();
+        window.GooseLive.review(content,{id:params.get("labLive"),workspaceUrl,
+          request:path=>call(endpoint+"/panel/"+project+path,undefined,controller.signal)});
+        workspace.cleanup=()=>controller.abort();
+      }
+      else if (params.get("labCompare") === "1") openRunComparison(project, content, params);
       else if (params.has("labTab") && /^[0-9a-f]{32}$/.test(run || "")) openRunReview(project, content, run, params);
       else openHistory(project, content, run, !run && !params.has("labTab"));
     }

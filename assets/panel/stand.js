@@ -123,6 +123,7 @@
     let section="queues", focusBridge, busy=false, loading=true, generation=0, stopPoll, modal, active=true;
     let uiState={}, catalog=null, peerTelemetry={}, telemetryAt=0, mapTelemetry={}, mapAt=0, mapRequest=null;
     let lock=pendingLock(), counters=null, lastMessage="", badMessage=false;
+    let bgEditor=null;
     const expanded = new Set();
     const pendingDevices=new Map();
     const shell=el("section","gs-shell"), tree=el("nav","gs-tree"), right=el("section","gs-work");
@@ -226,6 +227,8 @@
       return "Общий профиль сети";
     }
     function paintFooter() {
+      footer.hidden = target?.kind==="node" && selectedNode()?.kind==="background" && Boolean(window.GooseLive.projects[project]);
+      if (footer.hidden) return;
       scope.textContent = !target ? "" : section==="vlan" && network() ? label()+" (VLAN/зеркало)"
         : target.kind==="common" ? label()+" ("+data.matrix.ports.length+" выходов)"
         : label();
@@ -293,8 +296,15 @@
       }
     }
     function paintBody() {
+      bgEditor?.dispose();bgEditor=null;
       body.replaceChildren();
       if (loading) { body.textContent="Чтение параметров…";return; }
+      if (target?.kind==="node" && selectedNode()?.kind==="background" && window.GooseLive.projects[project]) {
+        bgEditor=window.GooseLive.background(body,{readContract:()=>options.readContract(controller.signal),
+          request:(path,params)=>path==="/background-profile" && params!==undefined ? request(path,params)
+            : call("/panel/"+project+path,params,controller.signal)});
+        return;
+      }
       if (section==="facts" && network()) {
         N.facts(body,{stand:data.stand,matrix:data.matrix,rows:rowFor()?[rowFor()]:data.matrix.ports,profiles:detail?.profiles || [],counters,baseline,
           onBaseline:v=>{baseline=v;paintBody();}});return;
@@ -344,6 +354,8 @@
     }
     function leave(next) {
       if (busy) return false;
+      if (bgEditor?.pending()) return false;
+      if (bgEditor?.dirty() && !window.confirm("Покинуть bg-01 и отбросить несохранённые параметры?")) return false;
       if (!changes().length && !errors.length) {next?.(); return true;}
       const d=dialog("Несохранённые изменения"), actions=el("div","gs-dialog-actions");
       const submit=button("Применить и перейти",async()=>{d.close();await showPreview(next);},"gs-primary");
@@ -495,10 +507,10 @@
       },alive);
     }
     init().catch(e=>{if(alive()){body.textContent="Данные стенда недоступны.";showError(e);}});
-    function beforeUnload(e) { if(changes().length || errors.length){e.preventDefault();e.returnValue="";} }
+    function beforeUnload(e) { if(bgEditor?.dirty() || changes().length || errors.length){e.preventDefault();e.returnValue="";} }
     window.addEventListener("beforeunload",beforeUnload);
-    return {leave,dirty:()=>!!changes().length || !!errors.length,dispose() {
-      active=false;generation++;stopPoll?.();controller.abort();modal?.close();host.classList.remove("gs-page");shell.remove();
+    return {leave,dirty:()=>!!bgEditor?.dirty() || !!changes().length || !!errors.length,dispose() {
+      active=false;generation++;bgEditor?.dispose();stopPoll?.();controller.abort();modal?.close();host.classList.remove("gs-page");shell.remove();
       window.removeEventListener("beforeunload",beforeUnload);
     }};
   }

@@ -1,0 +1,840 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GOOSE Lab. Один измерительный прогон",
+  "type": "object",
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "run_id": {"type": "string","format": "uuid"},
+        "git_head": {"type": "string","pattern": "^[a-f0-9]{40}$"},
+        "elf_sha256": {"const": "c05a041c67f0828b663098cbcc93989fbab4aa3bb010578f53b1db8574ba6596"},
+        "kc01_sha256": {"type": "string","pattern": "^[a-f0-9]{64}$"},
+        "schema_version": {"const": "1.0.0"},
+        "qos_profile": {
+          "type": "object",
+          "properties": {"name": {"type": "string","minLength": 1},"qos_enabled": {"type": "boolean"},"port_limit_mbps": {"const": 100}},
+          "required": ["name","qos_enabled","port_limit_mbps"],
+          "additionalProperties": false
+        },
+        "qdisc_config_hash": {"type": "string","pattern": "^[a-f0-9]{64}$"},
+        "window": {"$ref": "#/$defs/window"},
+        "topology": {"enum": ["star","cascade"]},
+        "scenario": {"enum": ["stationary_background","command_event","link_fault"]},
+        "rate_l2_mbps": {"enum": [0,30,60,85,95]},
+        "rate_l1_mbps": {"type": "number","minimum": 0},
+        "port_percent": {"enum": [0,30,60,85,95]},
+        "port_percent_basis": {"const": "nominal_L2"},
+        "frame_bytes": {"const": 1500},
+        "repeat": {"type": "integer","minimum": 1},
+        "plan_hash": {"type": "string","pattern": "^[a-f0-9]{64}$"},
+        "inventory": {"$ref": "#/$defs/evidence"},
+        "isolation_before": {"$ref": "#/$defs/evidence"},
+        "isolation_after": {"$ref": "#/$defs/evidence"},
+        "device_elf_sha256": {"const": "c12b6aeff6946f53036a451adf32ea387ae88d04c94a465a8530da6bcec4c640"}
+      },
+      "required": [
+        "run_id",
+        "git_head",
+        "elf_sha256",
+        "kc01_sha256",
+        "schema_version",
+        "qos_profile",
+        "qdisc_config_hash",
+        "window",
+        "topology",
+        "scenario",
+        "rate_l2_mbps",
+        "rate_l1_mbps",
+        "port_percent",
+        "port_percent_basis",
+        "frame_bytes",
+        "repeat",
+        "plan_hash",
+        "inventory",
+        "isolation_before",
+        "isolation_after",
+        "device_elf_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "background": {
+      "type": "object",
+      "properties": {
+        "offered": {"anyOf": [{"$ref": "#/$defs/total"},{"type": "null"}]},
+        "delivered": {"anyOf": [{"$ref": "#/$defs/total"},{"type": "null"}]},
+        "pacing": {
+          "type": "object",
+          "properties": {
+            "seconds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "index": {"type": "integer","minimum": 0},
+                  "offered_l2_mbps": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+                  "delivered_l2_mbps": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]}
+                },
+                "required": ["index","offered_l2_mbps","delivered_l2_mbps"],
+                "additionalProperties": false
+              },
+              "minItems": 0
+            },
+            "mean_offered_l2_mbps": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+            "max_abs_deviation_pct": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+            "seq64": {
+              "type": "object",
+              "properties": {
+                "offered": {
+                  "type": "object",
+                  "properties": {
+                    "gaps": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+                    "duplicates": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+                  },
+                  "required": ["gaps","duplicates"],
+                  "additionalProperties": false
+                },
+                "delivered": {
+                  "type": "object",
+                  "properties": {
+                    "gaps": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+                    "duplicates": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+                  },
+                  "required": ["gaps","duplicates"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["offered","delivered"],
+              "additionalProperties": false
+            },
+            "pcp0_fraction": {"anyOf": [{"type": "number","minimum": 0,"maximum": 1},{"type": "null"}]}
+          },
+          "required": ["seconds","mean_offered_l2_mbps","max_abs_deviation_pct","seq64","pcp0_fraction"],
+          "additionalProperties": false
+        },
+        "evidence": {"type": "array","items": {"$ref": "#/$defs/evidence"},"minItems": 0},
+        "generator_invoked": {"type": "boolean"}
+      },
+      "required": ["offered","delivered","pacing","evidence","generator_invoked"],
+      "additionalProperties": false
+    },
+    "queues": {
+      "type": "object",
+      "properties": {
+        "before": {"$ref": "#/$defs/evidence"},
+        "after": {"$ref": "#/$defs/evidence"},
+        "ports": {
+          "type": "object",
+          "properties": {
+            "kc": {"$ref": "#/$defs/queue_port"},
+            "uso1": {"$ref": "#/$defs/queue_port"},
+            "uso2": {"$ref": "#/$defs/queue_port"},
+            "uso3": {"$ref": "#/$defs/queue_port"},
+            "bg": {"$ref": "#/$defs/queue_port"},
+            "transit_far": {"$ref": "#/$defs/queue_port"},
+            "transit_near": {"$ref": "#/$defs/queue_port"}
+          },
+          "required": ["kc","uso1","uso2","uso3","bg"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["before","after","ports"],
+      "additionalProperties": false
+    },
+    "fdb": {
+      "type": "object",
+      "properties": {
+        "before": {"$ref": "#/$defs/evidence"},
+        "after": {"$ref": "#/$defs/evidence"},
+        "expected_egress_verified": {"anyOf": [{"type": "boolean"},{"type": "null"}]},
+        "witnesses": {"type": "array","items": {"$ref": "#/$defs/fdbcheck"},"minItems": 2},
+        "zero_flood": {"anyOf": [{"type": "boolean"},{"type": "null"}]}
+      },
+      "required": ["before","after","expected_egress_verified","witnesses","zero_flood"],
+      "additionalProperties": false
+    },
+    "goose_transport": {
+      "type": "object",
+      "properties": {
+        "clock": {"$ref": "#/$defs/clock"},
+        "join_key": {"type": "string","minLength": 1},
+        "epoch_policy": {"type": "string","minLength": 1},
+        "quantile_method": {"const": "nearest_rank"},
+        "jitter_method": {"const": "abs_consecutive_delay_difference"},
+        "evidence": {"type": "array","items": {"$ref": "#/$defs/evidence"},"minItems": 1},
+        "pairs": {
+          "type": "object",
+          "properties": {
+            "uso-01/kc01.commands": {"$ref": "#/$defs/pair"},
+            "uso-01/kc01.process": {"$ref": "#/$defs/pair"},
+            "uso-02/kc01.commands": {"$ref": "#/$defs/pair"},
+            "uso-02/kc01.process": {"$ref": "#/$defs/pair"},
+            "uso-03/kc01.commands": {"$ref": "#/$defs/pair"},
+            "uso-03/kc01.process": {"$ref": "#/$defs/pair"}
+          },
+          "required": [
+            "uso-01/kc01.commands",
+            "uso-01/kc01.process",
+            "uso-02/kc01.commands",
+            "uso-02/kc01.process",
+            "uso-03/kc01.commands",
+            "uso-03/kc01.process"
+          ],
+          "additionalProperties": false
+        },
+        "rx_followup_ms": {"type": "number","minimum": 0},
+        "capture_bounds": {
+          "type": "object",
+          "properties": {
+            "kc": {
+              "type": "object",
+              "properties": {
+                "start_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "end_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "capture_drops": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+              },
+              "required": ["start_mono_ns","end_mono_ns","capture_drops"],
+              "additionalProperties": false
+            },
+            "uso1": {
+              "type": "object",
+              "properties": {
+                "start_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "end_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "capture_drops": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+              },
+              "required": ["start_mono_ns","end_mono_ns","capture_drops"],
+              "additionalProperties": false
+            },
+            "uso2": {
+              "type": "object",
+              "properties": {
+                "start_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "end_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "capture_drops": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+              },
+              "required": ["start_mono_ns","end_mono_ns","capture_drops"],
+              "additionalProperties": false
+            },
+            "uso3": {
+              "type": "object",
+              "properties": {
+                "start_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "end_mono_ns": {"anyOf": [{"type": "string","pattern": "^(0|[1-9][0-9]*)$"},{"type": "null"}]},
+                "capture_drops": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+              },
+              "required": ["start_mono_ns","end_mono_ns","capture_drops"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["kc","uso1","uso2","uso3"],
+          "additionalProperties": false
+        },
+        "planned_events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "event_id": {"type": "string","minLength": 1},
+              "stream": {"enum": ["kc01.commands","kc01.process"]},
+              "changed_fields": {"type": "array","minItems": 1,"items": {"type": "string","minLength": 1},"uniqueItems": true}
+            },
+            "required": ["event_id","stream","changed_fields"],
+            "additionalProperties": false
+          }
+        },
+        "worst_p99_pair": {
+          "anyOf": [
+            {
+              "enum": [
+                "uso-01/kc01.commands",
+                "uso-01/kc01.process",
+                "uso-02/kc01.commands",
+                "uso-02/kc01.process",
+                "uso-03/kc01.commands",
+                "uso-03/kc01.process"
+              ]
+            },
+            {"type": "null"}
+          ]
+        },
+        "clock_source": {"type": "string","minLength": 1},
+        "background_join_key": {"const": "seq64"}
+      },
+      "required": [
+        "clock",
+        "join_key",
+        "epoch_policy",
+        "quantile_method",
+        "jitter_method",
+        "evidence",
+        "pairs",
+        "rx_followup_ms",
+        "capture_bounds",
+        "planned_events",
+        "worst_p99_pair",
+        "clock_source",
+        "background_join_key"
+      ],
+      "additionalProperties": false
+    },
+    "telemetry": {
+      "type": "object",
+      "properties": {
+        "period_ms": {"const": 1000},
+        "evidence": {"anyOf": [{"$ref": "#/$defs/evidence"},{"type": "null"}]},
+        "pairs": {
+          "type": "object",
+          "properties": {
+            "uso-01/kc01.commands": {"$ref": "#/$defs/observation"},
+            "uso-01/kc01.process": {"$ref": "#/$defs/observation"},
+            "uso-02/kc01.commands": {"$ref": "#/$defs/observation"},
+            "uso-02/kc01.process": {"$ref": "#/$defs/observation"},
+            "uso-03/kc01.commands": {"$ref": "#/$defs/observation"},
+            "uso-03/kc01.process": {"$ref": "#/$defs/observation"}
+          },
+          "required": [
+            "uso-01/kc01.commands",
+            "uso-01/kc01.process",
+            "uso-02/kc01.commands",
+            "uso-02/kc01.process",
+            "uso-03/kc01.commands",
+            "uso-03/kc01.process"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": ["period_ms","evidence","pairs"],
+      "additionalProperties": false
+    },
+    "outcomes": {
+      "type": "object",
+      "properties": {"overall": {"enum": ["pass","warn","fail"]},"rules": {"type": "array","items": {"$ref": "#/$defs/rule"},"minItems": 1}},
+      "required": ["overall","rules"],
+      "additionalProperties": false
+    },
+    "final_ac5_readback": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["pass","fail","unknown"]},
+        "project": {"enum": ["0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d","70513301-9584-4153-8d63-efad9f24c7f8"]},
+        "summary": {"anyOf": [{"$ref": "#/$defs/evidence"},{"type": "null"}]}
+      },
+      "required": ["status","project","summary"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["metadata","background","queues","fdb","goose_transport","telemetry","outcomes","final_ac5_readback"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"metadata": {"properties": {"topology": {"const": "cascade"}}}}},
+      "then": {
+        "properties": {
+          "queues": {"properties": {"ports": {"required": ["transit_far","transit_near"]}}},
+          "metadata": {"properties": {"kc01_sha256": {"const": "ed2c34d41cff8a2f8a85cf349c19112a931c398253210a61e49398f7995c79f9"}}}
+        }
+      },
+      "else": {
+        "properties": {
+          "queues": {"properties": {"ports": {"maxProperties": 5}}},
+          "metadata": {"properties": {"kc01_sha256": {"const": "f9c3075db7e2005c96081b71eddacf2c4b80811bc0083bd120a9d92b99abb1d8"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"outcomes": {"properties": {"overall": {"const": "pass"}}}}},
+      "then": {
+        "properties": {
+          "final_ac5_readback": {"properties": {"status": {"const": "pass"},"summary": {"$ref": "#/$defs/evidence"}}},
+          "goose_transport": {
+            "properties": {
+              "clock": {"properties": {"suitable_for_latency": {"const": true}}},
+              "pairs": {
+                "properties": {
+                  "uso-01/kc01.commands": {"properties": {"coverage": {"const": "complete"}}},
+                  "uso-01/kc01.process": {"properties": {"coverage": {"const": "complete"}}},
+                  "uso-02/kc01.commands": {"properties": {"coverage": {"const": "complete"}}},
+                  "uso-02/kc01.process": {"properties": {"coverage": {"const": "complete"}}},
+                  "uso-03/kc01.commands": {"properties": {"coverage": {"const": "complete"}}},
+                  "uso-03/kc01.process": {"properties": {"coverage": {"const": "complete"}}}
+                }
+              }
+            }
+          },
+          "background": {"properties": {"offered": {"$ref": "#/$defs/total"},"delivered": {"$ref": "#/$defs/total"}}},
+          "outcomes": {"properties": {"rules": {"items": {"properties": {"status": {"const": "pass"}}}}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"scenario": {"const": "stationary_background"}}}}},
+      "then": {
+        "properties": {
+          "goose_transport": {
+            "properties": {
+              "pairs": {
+                "properties": {
+                  "uso-01/kc01.commands": {"properties": {"event_reaction": {"type": "null"}}},
+                  "uso-01/kc01.process": {"properties": {"event_reaction": {"type": "null"}}},
+                  "uso-02/kc01.commands": {"properties": {"event_reaction": {"type": "null"}}},
+                  "uso-02/kc01.process": {"properties": {"event_reaction": {"type": "null"}}},
+                  "uso-03/kc01.commands": {"properties": {"event_reaction": {"type": "null"}}},
+                  "uso-03/kc01.process": {"properties": {"event_reaction": {"type": "null"}}}
+                }
+              },
+              "planned_events": {"maxItems": 0}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"final_ac5_readback": {"properties": {"status": {"const": "pass"}}}}},
+      "then": {"properties": {"final_ac5_readback": {"properties": {"summary": {"$ref": "#/$defs/evidence"}}}}}
+    },
+    {
+      "if": {
+        "properties": {
+          "outcomes": {"properties": {"overall": {"const": "pass"}}},
+          "metadata": {"properties": {"rate_l2_mbps": {"exclusiveMinimum": 0}}}
+        }
+      },
+      "then": {"properties": {"fdb": {"properties": {"zero_flood": {"const": true},"expected_egress_verified": {"const": true}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"rate_l2_mbps": {"const": 0}}}}},
+      "then": {"properties": {"metadata": {"properties": {"rate_l1_mbps": {"const": 0},"port_percent": {"const": 0}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"rate_l2_mbps": {"const": 30}}}}},
+      "then": {"properties": {"metadata": {"properties": {"rate_l1_mbps": {"const": 30.48},"port_percent": {"const": 30}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"rate_l2_mbps": {"const": 60}}}}},
+      "then": {"properties": {"metadata": {"properties": {"rate_l1_mbps": {"const": 60.96},"port_percent": {"const": 60}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"rate_l2_mbps": {"const": 85}}}}},
+      "then": {"properties": {"metadata": {"properties": {"rate_l1_mbps": {"const": 86.36},"port_percent": {"const": 85}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"rate_l2_mbps": {"const": 95}}}}},
+      "then": {"properties": {"metadata": {"properties": {"rate_l1_mbps": {"const": 96.52},"port_percent": {"const": 95}}}}}
+    },
+    {
+      "if": {"properties": {"goose_transport": {"properties": {"clock": {"properties": {"suitable_for_latency": {"const": false}}}}}}},
+      "then": {
+        "properties": {
+          "goose_transport": {
+            "properties": {
+              "pairs": {
+                "properties": {
+                  "uso-01/kc01.commands": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  },
+                  "uso-01/kc01.process": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  },
+                  "uso-02/kc01.commands": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  },
+                  "uso-02/kc01.process": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  },
+                  "uso-03/kc01.commands": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  },
+                  "uso-03/kc01.process": {
+                    "properties": {
+                      "latency_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "jitter_ms": {"const": {"n": 0,"min": null,"p50": null,"p95": null,"p99": null,"max": null}},
+                      "delivered_by_ms": {
+                        "properties": {"3": {"type": "null"},"10": {"type": "null"},"20": {"type": "null"},"100": {"type": "null"}}
+                      }
+                    }
+                  }
+                }
+              },
+              "worst_p99_pair": {"type": "null"}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"scenario": {"const": "command_event"}}}}},
+      "then": {"properties": {"goose_transport": {"properties": {"planned_events": {"minItems": 1}}}}}
+    },
+    {
+      "if": {"properties": {"metadata": {"properties": {"port_percent": {"const": 0}}}}},
+      "then": {
+        "properties": {
+          "background": {
+            "properties": {
+              "generator_invoked": {"const": false},
+              "offered": {"const": {"frames": 0,"l2_bytes": 0,"l1_bytes": 0,"l2_mbps": 0,"l1_mbps": 0}},
+              "delivered": {"const": {"frames": 0,"l2_bytes": 0,"l1_bytes": 0,"l2_mbps": 0,"l1_mbps": 0}}
+            }
+          }
+        }
+      },
+      "else": {"properties": {"background": {"properties": {"generator_invoked": {"const": true}}}}}
+    }
+  ],
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "properties": {"path": {"type": "string","minLength": 1},"sha256": {"type": "string","pattern": "^[a-f0-9]{64}$"}},
+      "required": ["path","sha256"],
+      "additionalProperties": false
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "bytes": {"type": "integer","minimum": 0},
+        "packets": {"type": "integer","minimum": 0},
+        "drops": {"type": "integer","minimum": 0},
+        "overlimits": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+      },
+      "required": ["bytes","packets","drops","overlimits"],
+      "additionalProperties": false
+    },
+    "queue_port": {
+      "type": "object",
+      "properties": {
+        "bridge": {"type": "string","minLength": 1},
+        "ifname": {"type": "string","minLength": 1},
+        "ifindex": {"type": "integer","minimum": 1},
+        "mode": {"enum": ["four_bands","single_class","unavailable"]},
+        "bands": {
+          "type": "object",
+          "properties": {
+            "Q0": {"anyOf": [{"$ref": "#/$defs/counts"},{"type": "null"}]},
+            "Q1": {"anyOf": [{"$ref": "#/$defs/counts"},{"type": "null"}]},
+            "Q2": {"anyOf": [{"$ref": "#/$defs/counts"},{"type": "null"}]},
+            "Q3": {"anyOf": [{"$ref": "#/$defs/counts"},{"type": "null"}]}
+          },
+          "required": ["Q0","Q1","Q2","Q3"],
+          "additionalProperties": false
+        },
+        "root": {"anyOf": [{"$ref": "#/$defs/counts"},{"type": "null"}]}
+      },
+      "required": ["bridge","ifname","ifindex","mode","bands","root"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"mode": {"const": "four_bands"}}},
+          "then": {
+            "properties": {
+              "bands": {
+                "properties": {
+                  "Q0": {"$ref": "#/$defs/counts"},
+                  "Q1": {"$ref": "#/$defs/counts"},
+                  "Q2": {"$ref": "#/$defs/counts"},
+                  "Q3": {"$ref": "#/$defs/counts"}
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "bands": {"properties": {"Q0": {"type": "null"},"Q1": {"type": "null"},"Q2": {"type": "null"},"Q3": {"type": "null"}}}
+            }
+          }
+        }
+      ]
+    },
+    "total": {
+      "type": "object",
+      "properties": {
+        "frames": {"type": "integer","minimum": 0},
+        "l2_bytes": {"type": "integer","minimum": 0},
+        "l1_bytes": {"type": "integer","minimum": 0},
+        "l2_mbps": {"type": "number","minimum": 0},
+        "l1_mbps": {"type": "number","minimum": 0}
+      },
+      "required": ["frames","l2_bytes","l1_bytes","l2_mbps","l1_mbps"],
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "object",
+      "properties": {
+        "settle_s": {"type": "number","minimum": 0},
+        "measure_s": {"type": "integer","minimum": 1},
+        "cooldown_s": {"type": "number","minimum": 0},
+        "started_at_utc": {"type": "string","format": "date-time","pattern": "Z$"},
+        "measure_start_mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+        "measure_end_mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+        "rx_tail_s": {"type": "number","minimum": 0}
+      },
+      "required": ["settle_s","measure_s","cooldown_s","started_at_utc","measure_start_mono_ns","measure_end_mono_ns","rx_tail_s"],
+      "additionalProperties": false
+    },
+    "stats": {
+      "type": "object",
+      "properties": {
+        "n": {"type": "integer","minimum": 0},
+        "min": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "p50": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "p95": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "p99": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "max": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]}
+      },
+      "required": ["n","min","p50","p95","p99","max"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"n": {"const": 0}}},
+          "then": {
+            "properties": {
+              "min": {"type": "null"},
+              "p50": {"type": "null"},
+              "p95": {"type": "null"},
+              "p99": {"type": "null"},
+              "max": {"type": "null"}
+            }
+          },
+          "else": {
+            "properties": {
+              "min": {"type": "number","minimum": 0},
+              "p50": {"type": "number","minimum": 0},
+              "p95": {"type": "number","minimum": 0},
+              "p99": {"type": "number","minimum": 0},
+              "max": {"type": "number","minimum": 0}
+            }
+          }
+        }
+      ]
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "event_id": {"type": "string","minLength": 1},
+        "field": {"type": "string","minLength": 1},
+        "requested_value": {"type": ["boolean","number","string"]},
+        "stNum": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "elapsed_ms": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "status": {"enum": ["matched","missing","ambiguous","censored"]},
+        "start": {"enum": ["TIMED_ACTION.apply","INPUT_CHANGE","first_tx"]},
+        "end": {"enum": ["RX_FRAME_ACCEPTED","first_rx_tap"]},
+        "old_value": {"anyOf": [{"type": ["boolean","number","string"]},{"type": "null"}]},
+        "accepted_value": {"anyOf": [{"type": ["boolean","number","string"]},{"type": "null"}]},
+        "sqNum": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "interval_ms": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {"lower": {"type": "number"},"upper": {"type": "number"}},
+              "required": ["lower","upper"],
+              "additionalProperties": false
+            },
+            {"type": "null"}
+          ]
+        },
+        "evidence": {"anyOf": [{"$ref": "#/$defs/evidence"},{"type": "null"}]}
+      },
+      "required": [
+        "event_id",
+        "field",
+        "requested_value",
+        "stNum",
+        "elapsed_ms",
+        "status",
+        "start",
+        "end",
+        "old_value",
+        "accepted_value",
+        "sqNum",
+        "interval_ms",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "pair": {
+      "type": "object",
+      "properties": {
+        "tx": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "matched": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "duplicates": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "rx_only": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "ambiguous": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "censored": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "unexpected_tag": {
+          "type": "object",
+          "properties": {
+            "tx": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+            "rx": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+          },
+          "required": ["tx","rx"],
+          "additionalProperties": false
+        },
+        "latency_ms": {"$ref": "#/$defs/stats"},
+        "jitter_ms": {"$ref": "#/$defs/stats"},
+        "event_reaction": {"anyOf": [{"type": "array","items": {"$ref": "#/$defs/event"},"minItems": 0},{"type": "null"}]},
+        "coverage": {"enum": ["complete","incomplete","unavailable"]},
+        "delivered_by_ms": {
+          "type": "object",
+          "properties": {
+            "3": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+            "10": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+            "20": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+            "100": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]}
+          },
+          "required": ["3","10","20","100"],
+          "additionalProperties": false
+        },
+        "lost": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "kernel_capture_drops": {
+          "type": "object",
+          "properties": {"tx": {"type": "integer","minimum": 0},"rx": {"type": "integer","minimum": 0}},
+          "required": ["tx","rx"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "tx",
+        "matched",
+        "lost",
+        "duplicates",
+        "rx_only",
+        "ambiguous",
+        "censored",
+        "unexpected_tag",
+        "latency_ms",
+        "jitter_ms",
+        "event_reaction",
+        "coverage",
+        "delivered_by_ms",
+        "kernel_capture_drops"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"coverage": {"const": "complete"}}},
+          "then": {
+            "properties": {
+              "tx": {"type": "integer"},
+              "matched": {"type": "integer"},
+              "duplicates": {"type": "integer"},
+              "rx_only": {"type": "integer"},
+              "ambiguous": {"type": "integer"},
+              "censored": {"type": "integer"},
+              "lost": {"type": "integer"}
+            }
+          }
+        }
+      ]
+    },
+    "clock": {
+      "type": "object",
+      "properties": {
+        "vm_boot_id": {"type": "string","format": "uuid"},
+        "source": {"type": "string","minLength": 1},
+        "precision_ns": {"type": "integer","minimum": 1},
+        "offset_brackets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+              "realtime_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+              "span_ns": {"type": "integer","minimum": 0}
+            },
+            "required": ["mono_ns","realtime_ns","span_ns"],
+            "additionalProperties": false
+          },
+          "minItems": 2
+        },
+        "suitable_for_latency": {"type": "boolean"},
+        "evidence": {"$ref": "#/$defs/evidence"}
+      },
+      "required": ["vm_boot_id","source","precision_ns","offset_brackets","suitable_for_latency","evidence"],
+      "additionalProperties": false
+    },
+    "sample": {
+      "type": "object",
+      "properties": {
+        "mono_ns": {"type": "string","pattern": "^(0|[1-9][0-9]*)$"},
+        "age_ms": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "sqNum": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "stNum": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "status": {"enum": ["active","expired","waiting","unknown","missing","other"]},
+        "tal_ms": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]}
+      },
+      "required": ["mono_ns","age_ms","sqNum","stNum","status","tal_ms"],
+      "additionalProperties": false
+    },
+    "observation": {
+      "type": "object",
+      "properties": {
+        "timeline": {"type": "array","items": {"$ref": "#/$defs/sample"},"minItems": 0},
+        "min_age_ms": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "max_age_ms": {"anyOf": [{"type": "number","minimum": 0},{"type": "null"}]},
+        "sq_delta": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "all_active": {"anyOf": [{"type": "boolean"},{"type": "null"}]},
+        "confrev_mismatches": {"type": "integer","minimum": 0}
+      },
+      "required": ["timeline","min_age_ms","max_age_ms","sq_delta","all_active","confrev_mismatches"],
+      "additionalProperties": false
+    },
+    "rule": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string","minLength": 1},
+        "scope": {"enum": ["validity","performance","restoration"]},
+        "status": {"enum": ["pass","warn","fail"]},
+        "value": {"anyOf": [{"type": "number"},{"type": "null"}]},
+        "unit": {"type": "string","minLength": 1},
+        "operator": {"enum": ["<=",">=","=="]},
+        "threshold": {"type": "number"},
+        "evidence": {"anyOf": [{"$ref": "#/$defs/evidence"},{"type": "null"}]},
+        "reason": {"type": "string","minLength": 1}
+      },
+      "required": ["id","scope","status","value","unit","operator","threshold","evidence","reason"],
+      "additionalProperties": false
+    },
+    "fdbcheck": {
+      "type": "object",
+      "properties": {
+        "port_role": {"type": "string","minLength": 1},
+        "matching_bg_frames": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "capture_drops": {"anyOf": [{"type": "integer","minimum": 0},{"type": "null"}]},
+        "complete": {"type": "boolean"}
+      },
+      "required": ["port_role","matching_bg_frames","capture_drops","complete"],
+      "additionalProperties": false
+    }
+  },
+  "$id": "urn:goose-lab:run:1.0.0"
+}

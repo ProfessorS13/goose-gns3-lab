@@ -7,12 +7,13 @@ import time
 
 from lab_devices import write_json
 import background_node
+import live_contract as live
 from background_affinity import reserve_source_cpu
 
 
 FRAME_BYTES = 1000
-NPS_FRAME_BYTES = 1500
-NPS_PCP = 0
+NPS_FRAME_BYTES = live.MATRIX_FRAME_BYTES
+NPS_PCP = live.PCP
 MAX_RATE_KBPS = 125000
 TARGETS = {
     background_node.STAR: ("star", "0cefcda3-5d41-467b-b958-718ea8e2ddf2", "02:42:ef:cd:a3:00", "tap-868d722a0"),
@@ -76,13 +77,13 @@ def validate_traffic(config, *, project=None):
     if "pcp" in config and (type(config["pcp"]) is not int or not 0 <= config["pcp"] <= 7):
         raise ValueError("PCP фоновых кадров должен быть целым от 0 до 7.")
     length = config.get("frame_bytes", NPS_FRAME_BYTES if project in TARGETS else FRAME_BYTES)
-    if type(length) is not int or not 60 <= length <= (1518 if "pcp" in config else 1514):
+    if type(length) is not int or not live.MIN_FRAME_BYTES <= length <= (live.MAX_FRAME_BYTES if "pcp" in config else 1514):
         raise ValueError("Проверьте длину MAC-кадра без FCS (с тегом до 1518 Б, без тега до 1514 Б).")
     if project in TARGETS:
+        live.validate_live(rate, length, config.get("pcp"))
         if (source not in {background_node.NAME, "kc-01"} or target != "uso-01" or config.get("pcp") != NPS_PCP
-                or ("requested_source" in config and config["requested_source"] != "kc-01")
-                or rate > 95000 or rate * (length + 24) >= 100000 * length):
-            raise ValueError("Для этого проекта фон подаётся bg-01 → uso-01 с PCP 0, до 95 Мбит/с L2 и ниже 100 Мбит/с L1.")
+                or ("requested_source" in config and config["requested_source"] != "kc-01")):
+            raise ValueError("Фон этого проекта подаётся выделенным источником bg-01 на uso-01.")
         requested = {"requested_source": source} if source != background_node.NAME else {}
         return {**config, **requested, "source": background_node.NAME, "frame_bytes": length}
     return config
@@ -90,8 +91,7 @@ def validate_traffic(config, *, project=None):
 
 def fixture_sender(project, nodes, links, qos, target, rate_kbps, length, pcp, duration_s):
     """Resolve the fixed NPS fixture from live GNS3 links, device MAC and verified kernel settings."""
-    if type(rate_kbps) is not int or rate_kbps < 0 or type(duration_s) is not int or not 1 <= duration_s <= 120:
-        raise ValueError("Нужны целочисленная скорость и конечная длительность от 1 до 120 с.")
+    live.validate_live(rate_kbps, length, pcp, duration_s)
     validate_traffic({"source": background_node.NAME, "target": "uso-01", "rate_kbps": max(rate_kbps, 1),
                       "frame_bytes": length, "pcp": pcp}, project=project)
     project_alias, target_id, target_mac, target_tap = TARGETS[project]
@@ -122,12 +122,24 @@ def fixture_sender(project, nodes, links, qos, target, rate_kbps, length, pcp, d
             {"generator": "goose-bg-source", "binary_sha256": digest, "source_node_id": source_id,
              "target_node_id": target_id, "source_mac": background_node.mac_address(project),
              "target_mac": target_mac, "source_tap": source_tap, "target_tap": target_tap,
-             "frame_bytes": length, "ether_type": "0x88b5", "mode": "CBR", "vid": 0, "pcp": pcp,
+             "frame_bytes": length, "ether_type": live.ETHERTYPE, "mode": "CBR", "vid": live.VID, "pcp": pcp,
              "rate_basis": "MAC bytes excluding FCS", "maximum_duration_s": duration_s})
 
 
 @contextmanager
 def traffic_stream(folder, traffic, devices, attached, cancelled, *, project=None, nodes=(), links=(), qos=None):
+    source = next((node for node in nodes if project in TARGETS and node["node_id"] == background_node.node_id(project)), None)
+    try:
+        with _traffic_stream(folder, traffic, devices, attached, cancelled, project=project,
+                             nodes=nodes, links=links, qos=qos) as stop:
+            yield stop
+    finally:
+        if traffic and source is not None:
+            background_node.source_qdisc(project, source, "restore")
+
+
+@contextmanager
+def _traffic_stream(folder, traffic, devices, attached, cancelled, *, project, nodes, links, qos):
     if traffic is None:
         yield lambda: None
         return
@@ -137,7 +149,7 @@ def traffic_stream(folder, traffic, devices, attached, cancelled, *, project=Non
     if project in TARGETS:
         target_id = TARGETS[project][1]
         command, details = fixture_sender(project, nodes, links, qos or {}, devices.get(target_id, {}),
-                                          traffic["rate_kbps"], length, traffic["pcp"], 120)
+                                          traffic["rate_kbps"], length, traffic["pcp"], live.MAX_DURATION_S)
         publisher, = [d for d in devices.values() if d["name"] == "kc-01" and d["container"] in attached.values()]
         affinity = reserve_source_cpu(publisher["container"])
     else:

@@ -11,8 +11,8 @@ import time
 MARKER = Path("/run/goose-bg-eth0-tbf.json")
 HANDLE = "b603:"
 # One maximum 32-frame scheduling grant is 48,576 B. The 64 KiB bucket
-# accommodates one full grant and refills in 3.884 ms at 135 Mbit/s.
-PROFILE = (135_000_000, 65_536)  # rate in bit/s, burst in bytes
+# accommodates one full grant at the source rate supplied by background_node.
+BURST_BYTES = 65_536
 OLD_PROFILES = ((98_000_000, 32_768), (98_000_000, 8_192))
 LIMIT = 4_194_304
 
@@ -51,10 +51,10 @@ def owned(row, owner):
             and row["kind"] == "tbf" and row["handle"] == HANDLE)
 
 
-def configured_profile(row):
+def configured_profile(row, desired):
     options = row.get("options", {})
     if options.get("limit") == LIMIT and not options.keys() - {"rate", "limit", "burst", "burst_raw", "lat"}:
-        for rate, burst in (PROFILE, *OLD_PROFILES):
+        for rate, burst in (desired, *OLD_PROFILES):
             # tc JSON reports bytes/s and reconstructs burst through integer psched time.
             rounding_bytes = (rate + 7_999_999) // 8_000_000  # one microsecond, rounded up
             if options.get("rate") == rate // 8 and abs(options.get("burst", 0) - burst) <= rounding_bytes:
@@ -84,7 +84,8 @@ def ready_link(action, expected_mac):
         time.sleep(.1)
 
 
-def control(action, project, node, container, mac):
+def control(action, project, node, container, mac, tbf_rate_mbps):
+    desired = (int(tbf_rate_mbps) * 1_000_000, BURST_BYTES)
     if action not in {"ensure", "status", "restore"}:
         raise ValueError("Unexpected source control action")
     nic = ready_link(action, mac)
@@ -103,10 +104,10 @@ def control(action, project, node, container, mac):
                 os.replace(tmp, MARKER)
                 added = False
                 try:
-                    set_tbf("add", PROFILE)
+                    set_tbf("add", desired)
                     added = True
                     row = read_root()
-                    if not owned(row, owner) or configured_profile(row) != PROFILE:
+                    if not owned(row, owner) or configured_profile(row, desired) != desired:
                         raise ValueError("New source TBF did not verify")
                 except BaseException:
                     row = read_root()
@@ -116,23 +117,29 @@ def control(action, project, node, container, mac):
                         MARKER.unlink(missing_ok=True)
                     raise
         elif owned(row, owner):
-            previous = configured_profile(row)
-            if action == "ensure" and previous != PROFILE:
+            previous = configured_profile(row, desired)
+            if action == "ensure" and previous != desired:
                 if row.get("qlen") or row.get("backlog"):
                     raise ValueError("Wait for the old source TBF to drain before changing its profile")
-                set_tbf("change", PROFILE)
+                set_tbf("change", desired)
                 try:
                     row = read_root()
-                    if not owned(row, owner) or configured_profile(row) != PROFILE:
+                    if not owned(row, owner) or configured_profile(row, desired) != desired:
                         raise ValueError("Updated source TBF did not verify")
                 except BaseException:
                     current = read_root()
                     if owned(current, owner) and not current.get("qlen") and not current.get("backlog"):
                         set_tbf("change", previous)
-                        if configured_profile(read_root()) != previous:
+                        if configured_profile(read_root(), desired) != previous:
                             raise ValueError("Rollback to the previous source TBF did not verify")
                     raise
             if action == "restore":
+                deadline = time.monotonic() + 2
+                while (row.get("qlen") or row.get("backlog")) and time.monotonic() < deadline:
+                    time.sleep(.025)
+                    row = read_root()
+                    if not owned(row, owner):
+                        raise ValueError("Source qdisc changed while draining")
                 if row.get("qlen") or row.get("backlog"):
                     raise ValueError("The source shaper has not drained")
                 baseline = json.loads(MARKER.read_bytes())["original"]
@@ -143,14 +150,14 @@ def control(action, project, node, container, mac):
                 MARKER.unlink()
         else:
             raise ValueError("Source eth0 has an unowned qdisc")
-        applied = configured_profile(row) if owned(row, owner) else None
-        installed = applied == PROFILE
+        applied = configured_profile(row, desired) if owned(row, owner) else None
+        installed = applied == desired
         if action == "ensure" and not installed:
             raise ValueError("Source qdisc ownership verification failed")
         return {"owner": owner, "installed": installed, "qdisc": row,
                 "configured_burst_bytes": applied[1] if applied else None,
                 "migration_required": applied is not None and not installed,
-                "desired": {"rate_bps": PROFILE[0], "burst_bytes": PROFILE[1], "limit_bytes": LIMIT},
+                "desired": {"rate_bps": desired[0], "burst_bytes": desired[1], "limit_bytes": LIMIT},
                 "clock_monotonic_resolution_s": time.clock_getres(time.CLOCK_MONOTONIC),
                 "psched": Path("/proc/net/psched").read_text().strip()}
 

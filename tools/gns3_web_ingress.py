@@ -40,7 +40,7 @@ def register_goose_lab(app):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             raise web.HTTPForbidden(text="Источник запроса запрещён.")
         path = request.rel_url.raw_path
-        if (not _PATH.fullmatch(path) or path.endswith("console/ws")
+        if ((path != "/api/live-contract" and not _PATH.fullmatch(path)) or path.endswith("console/ws")
                 or any(part in {".", ".."} for part in path.split("/"))):
             raise web.HTTPBadRequest(text="Недопустимый путь.")
 
@@ -104,6 +104,7 @@ def register_goose_lab(app):
             yield
 
     app.cleanup_ctx.append(client_session)
+    app.router.add_get("/api/live-contract", proxy, allow_head=False)
     for group in ("panel", "redundancy"):
         route = f"/goose-lab/{group}/{{tail:.*}}"
         app.router.add_get(route, proxy, allow_head=False)

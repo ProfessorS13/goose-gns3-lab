@@ -77,14 +77,24 @@
       "sha256": "c52954dced97dcc4526e24b77012c99f510cf7f6836c3729e3cbc71d8861ef7e"
     },
     {
+      "path": "assets/panel/live.css",
+      "bytes": 6203,
+      "sha256": "83ee5881c2f9219b69c36df68e6d15926de40e78ff3953e8d8057283ced2b927"
+    },
+    {
+      "path": "assets/panel/live.js",
+      "bytes": 38475,
+      "sha256": "939c303fce76a9bc432b5fdab58b3bd5eefbe0d2b464047dfefc719ab89d42ba"
+    },
+    {
       "path": "assets/panel/panel.css",
       "bytes": 29412,
       "sha256": "35ca51a1277ce865ef19cc3b484a1d6256f23508612cafa477e8165ed33fff04"
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 298487,
-      "sha256": "e9774685492d0571f14241ab4df7a8f1cc9347a36f1aa2b578b421db5842dd8e"
+      "bytes": 299561,
+      "sha256": "8039fde82a40223f8ae45af1810172b44d91ae3e6c6d9496c20b1214cf8cf36c"
     },
     {
       "path": "assets/panel/stand-map.js",
@@ -123,8 +133,8 @@
     },
     {
       "path": "assets/panel/stand.js",
-      "bytes": 32313,
-      "sha256": "d25bd9c3ae38a964b1b8b7a24b2a71bc099b1f4ea83b78d2a247f0e9eb304703"
+      "bytes": 33230,
+      "sha256": "af9f5b3452a4ccf1530d4b3d2fc6061f6cf59d14cb22c803d6eda502cc9ba4e0"
     },
     {
       "path": "assets/prp-panel/app.css",
@@ -402,6 +412,11 @@
       "sha256": "23408468a58edb082fc2dd27dbe82aba9304812eb42cccbf09ed9e3023f7b2c5"
     },
     {
+      "path": "docs/contract.md",
+      "bytes": 10669,
+      "sha256": "a325ac351883f5bfee49cff44bb0c8f497cbada039a359b900f5a16f2121c5a0"
+    },
+    {
       "path": "docs/history/VERIFICATION-0.3.0.json",
       "bytes": 669,
       "sha256": "1cf21332193df80958aba66912784e64954025c011bf733a9c96ddbbe99668d7"
@@ -470,6 +485,11 @@
       "path": "schemas/project.schema.json",
       "bytes": 9434,
       "sha256": "b91c2e379879a8abdbf3909efe4e767ec4935fabb98a377029b8f3b21b7ec464"
+    },
+    {
+      "path": "schemas/run.schema.json",
+      "bytes": 35779,
+      "sha256": "8f44bd03a745de10bf9f50020cc1f0a505cde2b2f4347327d9b9e85c8ccb30bf"
     },
     {
       "path": "schemas/switch-passport.schema.json",
@@ -543,8 +563,8 @@
     },
     {
       "path": "scripts/install_gns3_web_assets.py",
-      "bytes": 2608,
-      "sha256": "8d8d75930e908b9773b0b53ff5aed2f381a99779cebae753762581c5acaabe77"
+      "bytes": 2624,
+      "sha256": "9a7a4e1cab9bb5964d9f8e22f14e6e71016ee93b9c62baf0e44b9fcd4e493314"
     },
     {
       "path": "scripts/install_gns3_web_ingress.py",
@@ -682,6 +702,11 @@
       "sha256": "4e2c9753f5799405409467127849a3af3b4206cf30091dc848664cb66f95d73b"
     },
     {
+      "path": "tests/live_console.test.js",
+      "bytes": 13238,
+      "sha256": "571a103ed3bdbe0c3f4ffb49aeba6837890e748c844edfe4647279bf4d48b30a"
+    },
+    {
       "path": "tests/log_driver.c",
       "bytes": 962,
       "sha256": "6abf8cab5b1ef7769f5dd2dd5d9789bc4c8e8ff996823abf5ba1af1a3dfb834d"
@@ -757,6 +782,11 @@
       "sha256": "b4f126644fa1bcd8d521ce0b8b847ce33fa11b976f34bac423655e219505fb4a"
     },
     {
+      "path": "tests/test_live_console.py",
+      "bytes": 9734,
+      "sha256": "ab9af662632f59934886c4e1ede15d54f95c7c8fe45d5585f8e1ffce5ab175c0"
+    },
+    {
       "path": "tests/test_live_link.py",
       "bytes": 5843,
       "sha256": "1c59492213ce917f959894da80d69c7c323a9b47a5bf06eacd5f691e3c339021"
@@ -770,6 +800,11 @@
       "path": "tests/test_logging.py",
       "bytes": 1979,
       "sha256": "e33dcfc5044c825a27e27cd4d33122388fd1b5e841d33741fc9a8ba612a4c586"
+    },
+    {
+      "path": "tests/test_matrix_runner.py",
+      "bytes": 19071,
+      "sha256": "9127ef5f58bf7f8effdbf854f2433b31d58298e6728b4dcba7a8def4109a081c"
     },
     {
       "path": "tests/test_measurement_qos.py",
@@ -810,6 +845,11 @@
       "path": "tests/test_project_qos.py",
       "bytes": 15281,
       "sha256": "d1e70a9befbcd029aaee07e8cf286475dbfedafdf2e2fed33a953b603dade12c"
+    },
+    {
+      "path": "tests/test_run_artifact.py",
+      "bytes": 10238,
+      "sha256": "fe86d33f4cd02e08c259ded3c528f100c63deadc0eb514b15bbb55c367095651"
     },
     {
       "path": "tests/test_scenario_isolation.py",
@@ -853,13 +893,13 @@
     },
     {
       "path": "tools/background_node.py",
-      "bytes": 4735,
-      "sha256": "d88f0eef22b37ba10441c8392e074290ee03ca6b6e4333fadf3fc4689b265de3"
+      "bytes": 4795,
+      "sha256": "b87bf2e0c3517e88df3a1c4ad72b22b10d265f3d70900cea2e36bb8e35f437de"
     },
     {
       "path": "tools/background_tbf.py",
-      "bytes": 7355,
-      "sha256": "9eb6d6a45654a7f60d5c30ddc730e8d19cde07a279402cee7a6baa7c9c20e291"
+      "bytes": 7793,
+      "sha256": "a45c980ab75f67cb27b9afab10e2c861836a11c00329d75f4fd91dd9e73012e4"
     },
     {
       "path": "tools/capture_goose_taps.py",
@@ -923,8 +963,8 @@
     },
     {
       "path": "tools/gns3_web_ingress.py",
-      "bytes": 5720,
-      "sha256": "d240e6bb99cfa2892ebb6da3f0d5b794dc0ec49272401b3475e20f147c13d1ac"
+      "bytes": 5825,
+      "sha256": "ad69bab5bbcb2f0ec71de0c08e6e1ef3f6cf1b53e16a1702b97f48bae1d4cf06"
     },
     {
       "path": "tools/goose_bg_build.json",
@@ -1208,13 +1248,28 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 148085,
-      "sha256": "77da6116d26c6de81a776aa4ebdcc8cc238a4386ff1ccb684db127e54ab254cb"
+      "bytes": 151309,
+      "sha256": "0a41653388998d40a8b70a2f8708a9d141d91b8ec6d62b596423d148660659d6"
     },
     {
       "path": "tools/lab_qos.py",
       "bytes": 24545,
       "sha256": "052cdaf4ec3fc132b750fbc4c4940294ffabff69faa2d5e2e8e19f81a5ecb98b"
+    },
+    {
+      "path": "tools/live_background.py",
+      "bytes": 6609,
+      "sha256": "cb87d34de819decf3501ba655b8d395326c3dff51534299fac32e7d384333a1c"
+    },
+    {
+      "path": "tools/live_contract.py",
+      "bytes": 3071,
+      "sha256": "65ca93991054b1d2c63b3cfd5e92479a1531fbaa82f5866b2bfabcdfd40cb1bc"
+    },
+    {
+      "path": "tools/live_jobs.py",
+      "bytes": 11982,
+      "sha256": "b1210b744b1b9c7489356eb99bc74199f992f6f68362371b812c40c02f6b2481"
     },
     {
       "path": "tools/live_link.py",
@@ -1235,6 +1290,31 @@
       "path": "tools/mandatory_checks.py",
       "bytes": 10763,
       "sha256": "a913ad42b5bdaa91b1272662e860328631e0f5341408b05ede30040646c1fa25"
+    },
+    {
+      "path": "tools/matrix_device_probe.py",
+      "bytes": 3685,
+      "sha256": "3ebc752caf0b0e04b34ed11f82186711c049a9ab7e4bba8c0a9f5a597afe86bd"
+    },
+    {
+      "path": "tools/matrix_runner.py",
+      "bytes": 11968,
+      "sha256": "f49992fd4c13542317f6ef150ce01f1c5f36d9f81d94ad32387e9cd3737debfb"
+    },
+    {
+      "path": "tools/matrix_runtime.py",
+      "bytes": 12250,
+      "sha256": "2fe9c9f0fec0b466ee433a745dbebf09412ac7143356ae2d1a2bf48e72588b04"
+    },
+    {
+      "path": "tools/matrix_topology.py",
+      "bytes": 1162,
+      "sha256": "a40ca98a303c9ac08bc27066871a253409ebfdbbbfd50e64ed13fe2cd2ed70f8"
+    },
+    {
+      "path": "tools/matrix_window.py",
+      "bytes": 27163,
+      "sha256": "ad295bd37511e8597cf0178af8d92f5637dd742974225f1456f75b80ff4139ce"
     },
     {
       "path": "tools/measurement_qos.py",
@@ -1273,8 +1353,8 @@
     },
     {
       "path": "tools/nps_live_source_calibration.py",
-      "bytes": 24522,
-      "sha256": "b9d068f943c15200e995e1cab988b27624794ba2c7ab3ce67a27da27b543246b"
+      "bytes": 25097,
+      "sha256": "84f5695ef9821cd3d8184ccf5084968f08de7a81e9427af7d825e462588d3972"
     },
     {
       "path": "tools/nps_qos_compare.py",
@@ -1323,8 +1403,8 @@
     },
     {
       "path": "tools/project_isolation.py",
-      "bytes": 15966,
-      "sha256": "f16f0935c0e106cc4022ce882bb6f7d139eb9e0a813725fa9261df40d9cd301f"
+      "bytes": 16218,
+      "sha256": "7f8408ae9429c6d1f9ec23e59582e057e757c82b29840c27c14beb72f5984998"
     },
     {
       "path": "tools/project_qos.py",
@@ -1352,9 +1432,19 @@
       "sha256": "67636be0c456c7ae432c98e1f373c83e0728afd2e7ff8789ffa33089063b0cd8"
     },
     {
+      "path": "tools/run_artifact.py",
+      "bytes": 10899,
+      "sha256": "a8faebddfa444952fbdd09e6c1dda9f2d0bfa01a5cb1190e52a65fbb6effe53e"
+    },
+    {
       "path": "tools/run_scenario.py",
       "bytes": 15893,
       "sha256": "3c34b5fcff19077be3a8cbca75d850ce74bffddd4714e795b2d04b3437fee2b1"
+    },
+    {
+      "path": "tools/run_transport.py",
+      "bytes": 10110,
+      "sha256": "ee597152a32f1fccfaea0f22d4102f2f798c4fe781f824ae1f4c1f188b086096"
     },
     {
       "path": "tools/scenario_analyzer.py",
@@ -1373,8 +1463,8 @@
     },
     {
       "path": "tools/scenario_traffic.py",
-      "bytes": 11859,
-      "sha256": "4f9a6ea27b61f4c5a2352708603caaa0bc0feea5164c1969a43f622b40430d85"
+      "bytes": 12300,
+      "sha256": "023ce4c7366a68518c21dad22abcc559b6e001ab8bd81096976aac4ad1fe5204"
     },
     {
       "path": "tools/series_metrics.py",
@@ -1398,8 +1488,8 @@
     },
     {
       "path": "tools/stand_console.py",
-      "bytes": 16887,
-      "sha256": "35fb4b98eadcd525c35c70eea7994a4b3d16071957d152f6b60767296fa1b662"
+      "bytes": 16961,
+      "sha256": "86ed71c16a0c98d541592f0dc5a09aa7ba66dacaed7c9411e8cc321d986577b1"
     },
     {
       "path": "tools/timed_scenario.py",
