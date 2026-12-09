@@ -286,13 +286,28 @@ select.gp-select:focus-visible { outline: 2px solid #2266c2; outline-offset: 2px
 .gp-project-run { margin-inline-start: auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a2ebe2; }
 .gp-project-run[hidden] { display: none; }
 .gp-workspace-map .gp-project-header { top: 60px; left: 70px; }
+.gp-workspace-map .gp-project-nav { min-inline-size: 0; }
 .gp-project-workspace { position: fixed; inset: 0; z-index: 1098; isolation: isolate; pointer-events: none; }
 .gp-project-workspace > :is(header,main,.gp-manual-bar) { pointer-events: auto; }
 .gp-workspace-active .gp-native-host, body:has(.gp-app-catalog[open],.gu-confirm[open]) .gp-native-host,
 .gp-workspace-active > .cdk-overlay-container, body:has(.gp-app-catalog[open],.gu-confirm[open]) > .cdk-overlay-container { visibility: hidden; pointer-events: none; }
-.gp-workspace-map .gp-manual-bar { position: absolute; z-index: 2; inset: 106px 0 auto 70px; box-sizing: border-box;
+.gp-workspace-map .gp-manual-bar { position: fixed; z-index: 2; inset: 106px 0 auto 70px; box-sizing: border-box;
   display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; padding: 6px 20px; color: #17344c;
   background: #f4f7fa; border-bottom: 1px solid #9db5c6; font: 14px/1.35 "Segoe UI",sans-serif; }
+/* The native summary is a movable GNS3 widget. Reserve its live left edge while it is visible. */
+@media (min-width: 601px) {
+  .gp-workspace-map app-topology-summary .summaryWrapper { anchor-name: --gp-native-summary; }
+  .gp-workspace-map:has(app-topology-summary .summaryWrapper) :is(.gp-project-header,.gp-manual-bar) {
+    right: 348px;
+    right: calc(anchor(--gp-native-summary left, 340px) + 8px);
+  }
+}
+.gp-manual-bar :is(.gl-button,select) { box-sizing: border-box; border: 1px solid #9db5c6; border-radius: 5px;
+  background: white; color: #17344c; min-height: 32px; padding: 5px 10px; font: inherit; }
+.gp-manual-bar .gl-button { cursor: pointer; text-decoration: none; }
+.gp-manual-bar .gl-primary { color: white; background: #146c60; border-color: #146c60; font-weight: 600; }
+.gp-manual-bar .gl-button:disabled { opacity: .55; cursor: default; }
+.gp-manual-bar :is(.gl-button,select,summary):focus-visible { outline: 2px solid #287bac; outline-offset: 2px; }
 .gp-manual-bar [hidden] { display: none; }
 .gp-manual-bar time { font-variant-numeric: tabular-nums; }
 .gp-manual-log { position: relative; }
@@ -425,6 +440,11 @@ select.gp-select:focus-visible { outline: 2px solid #2266c2; outline-offset: 2px
 .gp-workspace-page .gp-field select { width: 100%; max-width: 100%; text-overflow: ellipsis; }
 .gp-scenario-editor { width: 100%; }
 .gp-scenario-editor .gp-scenario-form { min-inline-size: 0; border: 0; margin: 0; }
+.gp-scenario-editor .gl-phase-summary .gu-phase {
+  display: grid; align-content: start; gap: 2px; box-sizing: border-box;
+  height: auto; min-block-size: 3.8em; overflow: visible;
+}
+.gp-scenario-editor .gu-phase :is(span,strong) { display: block; height: auto; line-height: 1.4; }
 .gp-scenario-top {
   display: grid; gap: 8px; align-items: end;
   grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 10px;

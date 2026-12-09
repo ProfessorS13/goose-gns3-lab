@@ -98,8 +98,8 @@
     },
     {
       "path": "assets/panel/panel.css",
-      "bytes": 29915,
-      "sha256": "c0402d55ae4161b73e6bfe51369418531b3c8dd06f93950a19aaca7859f22c6a"
+      "bytes": 31227,
+      "sha256": "352204d4914a3e16ba25efaeb650e52919d36b6102669f541ba2d46361145cf7"
     },
     {
       "path": "assets/panel/panel.js",
