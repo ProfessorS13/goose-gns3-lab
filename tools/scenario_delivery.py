@@ -74,7 +74,8 @@ def active_tx_end(folder, start, end, *, clock=None):
             or not 0 < bracket[0] <= bracket[1] <= stop
             or not bracket[1] <= mono_before <= stop or sample.get("mono_after_ns") != stop or wall_ns + 1 != boundary
             or not start < boundary < end or phase.get("capture_end_ns") != end
-            or stop <= 0 or requested <= 0 or drain - stop < requested * MS):
+            or stop <= 0 or requested < 0 or (requested == 0 and object_value(phase.get("window")).get("rx_tail_s") != 0)
+            or drain - stop < requested * MS):
         raise ValueError(error)
     if clock is not None:
         host = optional_snapshot(folder / "clock-before.json")
@@ -86,6 +87,22 @@ def active_tx_end(folder, start, end, *, clock=None):
                    and batch["before_wall_ns"] - capture_offset == drain for batch in clock):
             raise ValueError(error)
     return boundary
+
+
+def event_tx_start(folder, phase, clock):
+    """Convert the planned event origin to the earliest compatible TAP timestamp in its batch."""
+    origin = phase["measure_start_mono_ns"]
+    last = phase.get("measure_end_mono_ns")
+    if type(origin) is not int or type(last) is not int or not 0 < origin <= last <= phase["active_end_mono_ns"]:
+        raise ValueError("Не подтверждены монотонные границы событийного сценария.")
+    host = read_json(folder / "clock-before.json")
+    origin += monotonic_offset(clock[0]["timens_offsets"]) - host["monotonic_offset_ns"]
+    for batch in clock:
+        if (batch.get("event") == "capture_batch"
+                and batch["start_before_wall_ns"] <= origin <= batch["end_mono_ns"]):
+            offset = min(batch["start_ns"] - batch["start_mono_ns"], batch["end_ns"] - batch["end_mono_ns"])
+            return max(batch["start_ns"], origin + offset)
+    raise ValueError("Начало измерения не покрыто часами захвата.")
 
 
 def tap_counter_result(snapshots, taps, *, staged=False):
@@ -526,6 +543,10 @@ def pair_rows(pairs, metadata, frames, numbers, folder, configs, devices, before
         by_tap = frames.get(stream_key, {})
         network = measure_stream(by_tap, source.tap, target.tap, window, WAIT_MS,
                                  matches=matched, evidence=evidence)
+        network["delivered_by_ms"] = {
+            str(limit): sum(rx is not None and 0 <= rx - tx <= limit * MS for _, tx, rx in evidence)
+            if network["quality_ok"] and WAIT_MS >= limit else None for limit in (3, 10, 20, 100)
+        }
         row["tap_delivery"] = network
         if network["quality_ok"]:
             row["_asdr_frame"] = {(key, tx): rx is not None and rx - tx <= WAIT_MS * MS for key, tx, rx in evidence}
@@ -607,7 +628,8 @@ def delivery(folder, run, *, input_hashes=None, selection_ns=None, offsets_ns=No
             report["traffic_phases"] = phases
             try:
                 active_end = active_tx_end(folder, *physical, clock=clock)
-                report["active_window_ns"] = [physical[0], active_end]
+                active_start = event_tx_start(folder, phases, clock) if "measure_start_mono_ns" in phases else physical[0]
+                report["active_window_ns"] = [active_start, active_end]
                 report["capture_tail_confirmed_ms"] = (
                     phases["drain_observed_end_mono_ns"] - phases["active_end_mono_ns"]) // MS
             except (OSError, ValueError) as error:

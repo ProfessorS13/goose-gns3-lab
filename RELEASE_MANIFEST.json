@@ -93,8 +93,8 @@
     },
     {
       "path": "assets/panel/live.js",
-      "bytes": 37421,
-      "sha256": "6572b39359947e7eeddad573470d1fbcb9a8d2d773ed8e727de367590d6ee29a"
+      "bytes": 40544,
+      "sha256": "0ba7ccb2bc8c6c6a0f078917eca550a7d0384f8f93815d25f5dba0a3b3ae8b91"
     },
     {
       "path": "assets/panel/panel.css",
@@ -103,8 +103,8 @@
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 302002,
-      "sha256": "6412c5c9ca544c2ff8fd228dc9f2bbd2579d13af166b7b75f2f03851c91917d6"
+      "bytes": 303458,
+      "sha256": "e9b16833aad12ade994616895ad06865458c3833a468501eebce644a189eab68"
     },
     {
       "path": "assets/panel/stand-map.js",
@@ -498,8 +498,8 @@
     },
     {
       "path": "schemas/run.schema.json",
-      "bytes": 37695,
-      "sha256": "d9821a4a63e10297cedd81a62a34da27248205340de53bf4cdc2b5bea3dca252"
+      "bytes": 53020,
+      "sha256": "383ba776a5c5b6d5449cd31fa1bb6b4dd3bf6f0da68a7ea5fa885093e77a7828"
     },
     {
       "path": "schemas/switch-passport.schema.json",
@@ -713,8 +713,8 @@
     },
     {
       "path": "tests/live_console.test.js",
-      "bytes": 14290,
-      "sha256": "b500263d8fb1abe8007333e24e59ef24703d31b27a680f20bbddd802eefd4c23"
+      "bytes": 16973,
+      "sha256": "5d37296cdc3e3f38a3eeb74f803e23da17b5dc2098600188e171b76649e2f968"
     },
     {
       "path": "tests/log_driver.c",
@@ -775,6 +775,16 @@
       "path": "tests/test_deploy_mac_rule.py",
       "bytes": 2860,
       "sha256": "a0651bc41225529cfd614dcd614393f0c7d2d5b234576379dbe1bde3c8efa080"
+    },
+    {
+      "path": "tests/test_engineering_artifact.py",
+      "bytes": 7656,
+      "sha256": "f3fc38a2b78617c0fc38631963be77ecc2fb49539b1aed69155899b04c91eb9a"
+    },
+    {
+      "path": "tests/test_event_window.py",
+      "bytes": 10116,
+      "sha256": "83b3138ae9d0cca34a341075b1844dbcf7e550badebd3d442a8ac786166893c8"
     },
     {
       "path": "tests/test_file_logging.py",
@@ -1283,8 +1293,8 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 153431,
-      "sha256": "36bfa98ac50340d266d4814561f56dabf141e38399bd2511aa9303e635643cd6"
+      "bytes": 153635,
+      "sha256": "bc88c9d6b9226384e2cc94665b09a7c718089f386f6d07c887edf2f9aac6306b"
     },
     {
       "path": "tools/lab_qos.py",
@@ -1325,6 +1335,11 @@
       "path": "tools/mandatory_checks.py",
       "bytes": 10763,
       "sha256": "a913ad42b5bdaa91b1272662e860328631e0f5341408b05ede30040646c1fa25"
+    },
+    {
+      "path": "tools/manual_run_artifact.py",
+      "bytes": 7109,
+      "sha256": "5c63f488fc7452062eeff3ca1da7d94537a337abd38a37edbbfd2be1f8ebac41"
     },
     {
       "path": "tools/matrix_device_probe.py",
@@ -1468,13 +1483,13 @@
     },
     {
       "path": "tools/run_artifact.py",
-      "bytes": 16020,
-      "sha256": "6b1f99e2e9dcb00728783a5ff2069d2385835f78622140979d64896d042e1d0f"
+      "bytes": 22277,
+      "sha256": "3de5a90cdf242f92ab2048fa0263f818f79216368bb952a3c3f5d11deee71fc5"
     },
     {
       "path": "tools/run_scenario.py",
-      "bytes": 15893,
-      "sha256": "3c34b5fcff19077be3a8cbca75d850ce74bffddd4714e795b2d04b3437fee2b1"
+      "bytes": 17355,
+      "sha256": "99c0762a7982784641fa237c71ed036cc983c87c1935a0ff3cb1bffb6a2d74f7"
     },
     {
       "path": "tools/run_transport.py",
@@ -1488,13 +1503,13 @@
     },
     {
       "path": "tools/scenario_delivery.py",
-      "bytes": 47230,
-      "sha256": "0c49ebd5aad3e1e486e633ba3adaf16cf022f0304d13e08f0af3e10ab5188c1c"
+      "bytes": 48745,
+      "sha256": "e551a6601affbbd4fd9ba034b51217899b25c4b0a6c8f369e7d900f22303f202"
     },
     {
       "path": "tools/scenario_lifecycle.py",
-      "bytes": 61718,
-      "sha256": "8b97d82b977cf0e1445c591fc68a00f1357fccaef92ac5e3cf48626a59f6ba8a"
+      "bytes": 63773,
+      "sha256": "aa20b49cfe87cc1a0819831a04575c17608261015af6b76e14aa3dd361a28d26"
     },
     {
       "path": "tools/scenario_traffic.py",

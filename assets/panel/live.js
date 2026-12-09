@@ -10,7 +10,54 @@
   const modeNames = {event:"Событийный сценарий", manual:"Ручная запись", stationary:"Стационарное окно / серия уровней", trial:"Пробный запуск bg-01"};
   const statuses = {starting:"ПОДГОТОВКА", running:"ВЫПОЛНЯЕТСЯ", passed:"PASS", completed:"ЗАВЕРШЁН", warn:"WARN", failed:"FAIL", stopped:"ОСТАНОВЛЕН", cancelled:"ОСТАНОВЛЕН"};
   const phases = {prepare:"Переключение",switching:"Переключение",switch:"Переключение",window:"Прогрев",settle:"Прогрев",settling:"Прогрев",
-    measure:"Измерение",measuring:"Измерение",queues:"Чтение очередей",cooldown:"Выдержка",readback:"AC-5",restore:"AC-5",restoring:"AC-5",running:"Выполнение"};
+    measure:"Измерение",measuring:"Измерение",rx_tail:"Дозапись RX",queues:"Чтение очередей",cooldown:"Выдержка",readback:"AC-5",restore:"AC-5",restoring:"AC-5",running:"Выполнение"};
+  const ui = typeof module !== "undefined" && module.exports ? require("./components.js") : window.GooseUI;
+  const phaseFields = {warmup:"settle_s", rx_tail:"rx_tail_s", cooldown:"cooldown_s"};
+  function eventTiming(defaults, scenario) {
+    const actions = scenario?.actions || [];
+    return {...defaults, ...scenario?.window, measure_s:actions.length ? actions[actions.length-1].at_ms/1000 : null};
+  }
+  function phaseScript(timing) {
+    return Object.entries(phaseFields).filter(([,key])=>Number.isFinite(timing?.[key]))
+      .map(([directive,key])=>directive+"("+Math.round(timing[key]*1000)+")\n").join("");
+  }
+  // Preview only the timestamps and phase durations. The server validates the complete script before saving or running.
+  function editorTiming(script, defaults) {
+    const timing = {...defaults, measure_s:null};
+    const explicit = new Set();
+    for (const raw of script.split("\n")) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const phase = /^(warmup|rx_tail|cooldown)\s*\(\s*(\d{1,6})\s*\)$/.exec(line);
+      if (phase) {
+        const key = phaseFields[phase[1]], ms = Number(phase[2]);
+        if (ms > 600000 || explicit.has(key)) return null;
+        explicit.add(key); timing[key] = ms/1000;
+        continue;
+      }
+      const action = /^(?:at\s*)?\(\s*(\d+)\s*,/.exec(line);
+      if (!action || !Number.isSafeInteger(Number(action[1]))) return null;
+      const seconds=Number(action[1])/1000;
+      if (timing.measure_s !== null && seconds < timing.measure_s) return null;
+      timing.measure_s=seconds;
+    }
+    return timing;
+  }
+  function phaseSummary(timing) {
+    const group = el("div", "gl-phase-summary");
+    const seconds = ["settle_s","measure_s","rx_tail_s","cooldown_s"].map(k=>timing?.[k]);
+    const total = seconds.every(Number.isFinite) ? seconds.reduce((sum,n)=>sum+Math.round(n*1000),0)/1000 : null;
+    group.append(ui.PhaseTimeline(timing),el("p","gp-muted",`Итого · ${fmt(total,3)} с`));
+    return group;
+  }
+  function runDeadlines(defaults, params) {
+    const result = {...defaults};
+    for (const [field,param] of [["max_late_us","labMaxLateUs"], ["max_skew_us","labMaxSkewUs"]]) {
+      const value=Number(params.get(param));
+      if (Number.isSafeInteger(value) && value>=1 && value<=1000000) result[field]=value;
+    }
+    return result;
+  }
   const fmt = (n, digits=2) => Number.isFinite(n) ? n.toLocaleString("ru-RU",{maximumFractionDigits:digits}) : "—";
   const duration = s => !Number.isFinite(s) ? "—" : s >= 60 ? Math.floor(s/60)+" мин "+fmt(s%60)+" с" : fmt(s)+" с";
   function usable(c) {
@@ -327,7 +374,7 @@
     const current=section(right,"Текущий / последний прогон"),currentBody=el("div");current.append(currentBody);
     const history=section(right,"Недавние прогоны"),list=el("div");history.append(list);
     let c,bg,draft,collection=[],eventId="",item,validPlan=false,planMsg="",deadlines={},withBg=false;
-    let mode="event",level,settle=0,cooldown=0,measure,estimate;
+    let mode="event",level,settle,cooldown,measure,rxTail,estimate,eventDefaults;
     let runs,checks,checkBusy=false,pending=false,ready=false,loading=false,stopPending=false,message="",planError="",planTimer,planGen=0,scenarioGen=0,stateGen=0;
     const alive=()=>!ctl.signal.aborted;
     const analysisUrl=job=>workspaceUrl("analysis",["event","manual"].includes(job.mode)?{labRun:job.id}:{labLive:job.id}).href;
@@ -391,7 +438,12 @@
     }
     function budget() {
       summary.replaceChildren();
-      if(mode==="event" || !supported)return;
+      if(mode==="event"){
+        if(item && validPlan) summary.append(phaseSummary(eventTiming(eventDefaults,item.scenario)));
+        return;
+      }
+      if(!supported)return;
+      summary.append(phaseSummary({settle_s:settle,measure_s:measure,rx_tail_s:rxTail,cooldown_s:cooldown}));
       summary.append(el("h4","","Бюджет серии"));
       if(!estimate){note(summary,planError||"Рассчитываем план…");return;}
       const n=Array.isArray(estimate.windows)?estimate.windows.length:estimate.window_count;
@@ -421,7 +473,7 @@
           ...(saved.source?{source:saved.source}:{script:saved.script})});
         if(stamp!==scenarioGen||!alive())return;
         validPlan=checked.scenario?.actions?.length===saved.scenario.actions.length && !(checked.errors?.length);
-        item=saved;planMsg=validPlan?"План проверен":"Валидация плана не пройдена";
+        item={...saved,scenario:{...saved.scenario,...checked.scenario}};planMsg=validPlan?"План проверен":"Валидация плана не пройдена";
       }catch(e){if(stamp===scenarioGen)planMsg=e.message;}
       if(alive()&&stamp===scenarioGen)draw();
     }
@@ -431,10 +483,12 @@
       const steps=item?.scenario.actions;
       note(form,steps ? `${steps.length} шагов · ${duration(Math.max(0,...steps.map(a=>a.at_ms))/1000)} · ${planMsg}` : planMsg);
       edit.href=workspaceUrl("tests",{labMode:"edit",labScenario:eventId});
-      form.append(el("h4","","Сроки сценария"));
-      const time=row(form);
-      numeric(time,"Макс. опоздание, мкс",deadlines.max_late_us,1,1000000,n=>{deadlines.max_late_us=n;controls();});
-      numeric(time,"Разброс группы, мкс",deadlines.max_skew_us,1,1000000,n=>{deadlines.max_skew_us=n;controls();});
+      const advanced=el("details","gl-details");
+      advanced.append(el("summary","","Допуски точности планировщика (расширенные)"));
+      form.append(advanced);
+      const time=row(advanced);
+      numeric(time,"Максимальное опоздание, мкс",deadlines.max_late_us,1,1000000,n=>{deadlines.max_late_us=n;controls();});
+      numeric(time,"Максимальный разброс группы, мкс",deadlines.max_skew_us,1,1000000,n=>{deadlines.max_skew_us=n;controls();});
       if(!supported)return;
       form.append(el("h4","","Фоновая нагрузка (live)"));
       const l=el("label","gl-toggle"),check=el("input");check.type="checkbox";check.checked=withBg;check.onchange=()=>{withBg=check.checked;draw();};
@@ -492,9 +546,10 @@
       try{
         const [contract,background,scen,defaults]=await Promise.all([getContract(readContract,request),supported?request("/background-profile"):null,request("/scenarios"),supported?request("/live-plan",{mode:"stationary"}):null]);
         if(!alive())return;
-        c=contract;bg=background;draft={...bg?.profile};collection=scen.scenarios;deadlines={...scen.deadline_defaults};
-        level=c.levels[0].percent;measure=c.duration_s_default;ready=true;
-        settle=defaults?.timing.settle_s;cooldown=defaults?.timing.cooldown_s;
+        c=contract;bg=background;draft={...bg?.profile};collection=scen.scenarios;eventDefaults=scen.window_defaults;
+        deadlines=runDeadlines(scen.deadline_defaults,new URL(location.href).searchParams);
+        level=c.levels[0].percent;measure=defaults?.timing.measure_s ?? c.duration_s_default;ready=true;
+        settle=defaults?.timing.settle_s;cooldown=defaults?.timing.cooldown_s;rxTail=defaults?.timing.rx_tail_s;
         const id=collection.some(s=>s.id===initialScenario)?initialScenario:collection[0]?.id || "";
         await Promise.all([selectScenario(id),observe()]);
       }catch(e){if(alive()){message=e.message;controls();}}finally{loading=false;}
@@ -525,7 +580,8 @@
       }
     }catch(e){if(screen.isConnected)loading.textContent=e.message;}
   }
-  const api={projects,getContract,calculate,profileError,gate,loadSpec,background,scenarios,review};
+  const api={projects,getContract,calculate,profileError,gate,loadSpec,background,scenarios,review,
+    eventTiming,editorTiming,phaseSummary,phaseScript,runDeadlines};
   if(typeof module!=="undefined"&&module.exports)module.exports=api;
   if(typeof window!=="undefined")window.GooseLive=api;
 })();

@@ -52,7 +52,7 @@ from ovs_templates import read_template, remap_mirror, template_ports
 import project_qos
 import stand_console
 from reconcile_goose_capture import clock_snapshot
-from run_scenario import load_scenario, scenario_script, script_document, validate_values
+from run_scenario import EVENT_WINDOW, load_scenario, scenario_script, script_document, validate_values
 from scenario_lifecycle import ScenarioRuns, TERMINAL
 from scenario_traffic import validate_traffic
 from timed_scenario import DEFAULT_DEADLINES_US, runtime_config, validate_deadlines
@@ -1157,7 +1157,8 @@ class Panel:
             item = json.loads(path.read_text(encoding="utf-8"))
             scenarios.append({"id": path.stem, "name": item["scenario"]["name"]})
         return {"scenarios": sorted(scenarios, key=lambda item: (item["name"].casefold(), item["id"])),
-                "streams": self.stream_catalog(include_nodes=True)["streams"], "deadline_defaults": DEFAULT_DEADLINES_US}
+                "streams": self.stream_catalog(include_nodes=True)["streams"], "deadline_defaults": DEFAULT_DEADLINES_US,
+                "window_defaults": dict(EVENT_WINDOW)}
 
     def scenario(self, identifier):
         try:
@@ -1421,6 +1422,9 @@ class Panel:
                                "stream": action.stream, "values": action.values if isinstance(action.values, dict)
                                else list(action.values)})
         result = {"scenario": {"version": 1, "name": name.strip(), "actions": normalized}}
+        supplied = json.loads(document)
+        if "window" in supplied:
+            result["scenario"]["window"] = supplied["window"]
         result["script"] = script if script is not None else scenario_script(result["scenario"])
         if source_file is not None:
             result["source"] = source_file

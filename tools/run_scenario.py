@@ -30,11 +30,35 @@ class Action:
         return self.node, self.stream
 
 
+PHASES = {"warmup": "settle_s", "rx_tail": "rx_tail_s", "cooldown": "cooldown_s"}
+EVENT_WINDOW = {"settle_s": 2, "rx_tail_s": 1, "cooldown_s": 2}
+
+
+def scenario_window(document):
+    values = document.get("window", {})
+    if not isinstance(values, dict) or set(values) - EVENT_WINDOW.keys():
+        raise ValueError("Неизвестные параметры фаз сценария.")
+    result = dict(EVENT_WINDOW)
+    for key, value in values.items():
+        if type(value) not in (int, float) or not 0 <= value <= 600 or abs(value * 1000 - round(value * 1000)) > 1e-8:
+            raise ValueError(f"{key}: требуется длительность 0–600 с с точностью до миллисекунды.")
+        result[key] = value
+    return result
+
+
 def script_document(name, source):
     actions = []
+    window = {}
     for line, raw in enumerate(source.splitlines(), 1):
         text = raw.strip()
         if not text or text.startswith("#"):
+            continue
+        phase = re.fullmatch(r"(warmup|rx_tail|cooldown)\s*\(\s*(\d{1,6})\s*\)", text)
+        if phase:
+            key = PHASES[phase[1]]
+            if key in window or int(phase[2]) > 600000:
+                raise ValueError(f"Строка {line}. Повторная директива или длительность вне диапазона.")
+            window[key] = int(phase[2]) / 1000
             continue
         command = re.fullmatch(r"(?:at\s*)?\((.*)\)", text)
         if command is None:
@@ -61,11 +85,13 @@ def script_document(name, source):
         if len(args) != 4:
             raise ValueError(f"Строка {line}. Нужны четыре аргумента at(...).")
         actions.append(dict(zip(("at_ms", "node", "stream", "values"), args)))
-    return {"version": 1, "name": name, "actions": actions}
+    return {"version": 1, "name": name, "actions": actions, **({"window": window} if window else {})}
 
 
 def scenario_script(scenario):
-    lines = []
+    window = scenario_window(scenario)
+    lines = [f"{directive}({round(window[key] * 1000)})"
+             for directive, key in PHASES.items() if key in scenario.get("window", {})]
     for action in scenario["actions"]:
         args = [json.dumps(action[field], ensure_ascii=False) for field in ("at_ms", "node", "stream")]
         values = action["values"]
@@ -96,11 +122,12 @@ def load_scenario(source, *, allow_names=False):
         return result
 
     document = json.loads(source, object_pairs_hook=unique_keys)
-    if (not isinstance(document, dict) or set(document) != {"version", "name", "actions"}
+    if (not isinstance(document, dict) or set(document) - {"window"} != {"version", "name", "actions"}
             or type(document["version"]) is not int or document["version"] != 1
             or not isinstance(document["name"], str) or not document["name"].strip()
             or not isinstance(document["actions"], list) or not document["actions"]):
         raise ValueError("Expected a v1 scenario with a name and at least one action.")
+    scenario_window(document)
     actions = []
     targets_at_time = set()
     for index, row in enumerate(document["actions"], 1):

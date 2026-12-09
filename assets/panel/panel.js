@@ -1821,7 +1821,7 @@
     ["stand", "Настройка стенда"],
     ["tests", "Сценарии и испытания"], ["analysis", "Анализ"], ["metrics", "Метрики"]]);
   const routeKeys = ["lab", "labRun", "labTab", "labScenario", "labMode", "labCompare", "labLeft", "labRight",
-    "t1", "t2", "flow", "device", "page", "labObject", "labPort", "labLive"];
+    "t1", "t2", "flow", "device", "page", "labObject", "labPort", "labLive", "labMaxLateUs", "labMaxSkewUs"];
   const runPhases = {starting: "Запуск узлов", preparing: "Подготовка и захват", running: "Проигрывание",
     recording: "Сохранение результатов", stopping: "Остановка узлов", analyzing: "Расчёт доставки", completed: "Завершён",
     failed: "Ошибка прогона", cancelled: "Остановлен оператором"};
@@ -2181,7 +2181,15 @@
     const code = control(form, "Скрипт сценария", "textarea");
     code.className = "gp-json gp-scenario-code";
     code.spellcheck = false;
-    code.placeholder = '# at(время_мс, "узел", "публикация", [значения])';
+    const phasePreview = element("div");
+    const syntax = element("p", "gp-muted",
+      'warmup(мс) — стабилизация, rx_tail(мс) — дозапись RX, cooldown(мс) — выдержка. Действие: at(мс, "узел", "публикация", [значения]).');
+    let windowDefaults;
+    function updatePhasePreview() {
+      const timing = window.GooseLive.editorTiming(code.value, windowDefaults);
+      phasePreview.replaceChildren(window.GooseLive.phaseSummary(timing));
+      if (timing === null) phasePreview.append(element("p","gp-muted","Проверьте длительности фаз и отметки времени в скрипте."));
+    }
     const catalog = element("div", "gp-scenario-top gp-scenario-catalog");
     const target = control(catalog, "Публикация для примера", "select");
     const fields = element("p", "gp-muted");
@@ -2223,7 +2231,9 @@
       input.step = "1";
       input.required = true;
     }
-    experiment.append(element("h3", "", "Сроки сценария"), deadlineFields);
+    const advanced = element("details", "gl-details");
+    advanced.append(element("summary", "", "Допуски точности планировщика (расширенные)"), deadlineFields);
+    if (testing) experiment.append(advanced);
     let preparation;
     function button(parent, text, handler, primary = false) {
       const item = element("button", primary ? "gp-primary" : "gp-secondary", text);
@@ -2249,13 +2259,14 @@
       link.onclick = event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        if (link === test && !testing && !validLimits()) return;
         if (link.getAttribute("aria-current") !== "page") requestWorkspacePage(new URL(link.href));
       };
       tabs.append(link);
     }
     function refreshLinks() {
       edit.href = workspaceUrl("tests", {labMode: "edit", labScenario: id});
-      test.href = workspaceUrl("tests", {labScenario: id});
+      test.href = workspaceUrl("tests", {labScenario: id, labMaxLateUs:maxLateness.value, labMaxSkewUs:maxSkew.value});
     }
     refreshLinks();
     function selectedTraffic() {
@@ -2314,10 +2325,12 @@
         if (testing) { status.textContent = ""; resetPreparation(); }
       });
     }
+    for (const input of [maxLateness, maxSkew]) input.addEventListener("input", refreshLinks);
     const allowDiscard = () => !dirty || window.confirm("Отбросить несохранённые изменения сценария?");
     workspace.canLeave = allowDiscard;
     workspace.cleanup = () => clearTimeout(polling);
-    name.oninput = code.oninput = () => { dirty = true; renderRun(); };
+    name.oninput = () => { dirty = true; renderRun(); };
+    code.oninput = () => { dirty = true; updatePhasePreview(); renderRun(); };
     function selectedPublication() { return streams[Number(target.value)]; }
     target.onchange = () => {
       fields.textContent = selectedPublication()?.dataset.map(field => field.name).join(", ") || "";
@@ -2329,6 +2342,7 @@
       const example = `at(0, ${JSON.stringify(publication.publisher)}, ${JSON.stringify(publication.stream_id)}, [${fields.join(", ")}])`;
       const prefix = code.value && !code.value.endsWith("\n") ? "\n" : "";
       code.value += prefix + example + "\n";
+      updatePhasePreview();
       dirty = true;
       renderRun();
       code.focus();
@@ -2344,7 +2358,8 @@
       revision = item?.revision || 0;
       refreshLinks();
       name.value = item?.scenario.name || "";
-      code.value = item?.script || "";
+      code.value = item ? item.script : window.GooseLive.phaseScript(windowDefaults);
+      updatePhasePreview();
       imported = item?.source ? {source: item.source, name: name.value, script: code.value} : null;
       dirty = false;
       selectList();
@@ -2385,6 +2400,7 @@
     });
     button(commands, "Проверить", () => perform(async () => {
       const {scenario} = await check(payload());
+      phasePreview.replaceChildren(window.GooseLive.phaseSummary(window.GooseLive.eventTiming(windowDefaults,scenario)));
       status.textContent = `Проверено действий: ${scenario.actions.length}.`;
     }));
     for (const [label, extension] of [["Скачать скрипт", "goose"], ["Скачать JSON", "json"]]) {
@@ -2440,7 +2456,7 @@
       requestWorkspacePage(workspaceUrl("analysis", {labRun: run.id}));
     });
     const toTests = button(commands, "Перейти к испытанию", () => {
-      requestWorkspacePage(workspaceUrl("tests", {labScenario: id}));
+      if (validLimits()) requestWorkspacePage(new URL(test.href));
     });
     toTests.hidden = testing;
     function renderRun() {
@@ -2483,15 +2499,17 @@
       form.replaceChildren(top, trafficPanel, experiment, status, runBar, runStatus);
     } else {
       form.prepend(top);
-      form.append(catalog, fields, commands, status, file);
+      form.append(syntax, phasePreview, advanced, catalog, fields, commands, status, file);
     }
     screen.append(title, tabs, form);
     host.append(screen);
     await perform(async () => {
       const result = await call(url, undefined, AbortSignal.timeout(8000));
       ({streams, scenarios} = result);
-      maxLateness.value = result.deadline_defaults.max_late_us;
-      maxSkew.value = result.deadline_defaults.max_skew_us;
+      windowDefaults = result.window_defaults;
+      const deadlines = window.GooseLive.runDeadlines(result.deadline_defaults, new URL(location.href).searchParams);
+      maxLateness.value = deadlines.max_late_us;
+      maxSkew.value = deadlines.max_skew_us;
       const deviceNames = [...new Set([...streams.map(stream => stream.publisher),
         ...configuredNodes.filter(node => node.kind === "device").map(node => node.name)])].sort();
       for (const picker of [trafficSource, trafficTarget])

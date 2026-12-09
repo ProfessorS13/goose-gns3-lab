@@ -13,6 +13,7 @@ import live_contract as live
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "schemas/run.schema.json"
 SCHEMA_VERSION = "1.0.0"
+GENERAL_SCHEMA_VERSION = "1.1.0"
 
 
 def evidence(path, root=None):
@@ -106,6 +107,35 @@ def _outcomes(metadata, background, queues, fdb, goose_transport, telemetry, fin
         rules.append({"id": name, "scope": scope, "status": "pass" if ok else severity, "value": value,
                       "operator": operator, "threshold": threshold, "unit": unit, "evidence": proof,
                       "reason": f"{name}: {value} {operator} {threshold} {unit}"})
+
+    if metadata["schema_version"] == GENERAL_SCHEMA_VERSION:
+        manual = metadata["scenario"] == "manual_recording"
+        if manual:
+            actions = metadata["actions"]
+            rule("manual_actions_logged", "validity", actions["count"], ">=", 1, "actions", actions["journal"], "warn")
+            rule("recording_completed", "validity", int(metadata["status"] == "completed"), "==", 1,
+                 "boolean", actions["journal"])
+            if actions.get("applied_count") or metadata["replay_scenario"] is not None:
+                rule("replay_scenario", "validity", int(metadata["replay_scenario"] is not None), "==", 1,
+                     "boolean", actions["journal"])
+        elif background is not None:
+            for side in ("offered", "delivered"):
+                total = background[side]
+                rule(side + "_observed", "validity", total["frames"] if total else None, ">=", 0, "frames",
+                     next(iter(background["evidence"]), None))
+        if not manual and "status" in metadata:
+            rule("recording_completed", "validity", int(metadata["status"] == "completed"), "==", 1,
+                 "boolean", next(iter(goose_transport["evidence"]), None))
+        pairs = goose_transport["pairs"]
+        proof = next(iter(goose_transport["evidence"]), None)
+        measured = {name: p for name, p in pairs.items()
+                    if p.get("quality_ok", p.get("coverage") == "complete") is True
+                    and p.get("eligible", p.get("tx"))}
+        rule("measured_pairs", "validity", len(measured), ">=", max(1, len(pairs)), "pairs", proof, "warn")
+        for name, pair in measured.items():
+            rule("lost/" + name, "performance", pair["lost"], "==", 0, "frames", proof)
+        states = {r["status"] for r in rules}
+        return {"overall": "fail" if "fail" in states else "warn" if "warn" in states else "pass", "rules": rules}
 
     gos = goose_transport
     pair_rows = list(gos["pairs"].values())
@@ -211,6 +241,87 @@ def _outcomes(metadata, background, queues, fdb, goose_transport, telemetry, fin
     return {"overall": "fail" if "fail" in states else "warn" if "warn" in states else "pass", "rules": rules}
 
 
+def _validate_references(document, directory):
+    refs = {}
+    for ref in _evidence_refs(document):
+        digest = refs.setdefault(ref["path"],ref["sha256"])
+        _require(digest == ref["sha256"], "Conflicting SHA-256 for evidence: " + ref["path"])
+    for ref, sha in refs.items():
+        relative = Path(ref)
+        _require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in ref and ":" not in ref,
+                 "Evidence path must be relative to the run")
+        if directory is not None:
+            base = Path(directory).resolve()
+            path = (base / relative).resolve()
+            _require(path.is_relative_to(base) and path.is_file() and evidence(path,base)["sha256"] == sha,
+                     "Missing or changed evidence: " + ref)
+
+
+def _validate_general(document, directory):
+    m = document["metadata"]
+    w = m["window"]
+    lo, hi = int(w["measure_start_mono_ns"]), int(w["measure_end_mono_ns"])
+    _require(hi >= lo and round(w["measure_s"] * 10**9) == hi - lo, "Monotonic measurement bounds disagree with duration")
+    bg = document.get("background")
+    if bg:
+        for side in ("offered", "delivered"):
+            total = bg[side]
+            if total:
+                _require(total["l1_bytes"] == total["l2_bytes"] + live.L1_OVERHEAD_BYTES * total["frames"],
+                         side + ": inconsistent L1 bytes")
+    _validate_references(document, directory)
+    if m["scenario"] == "manual_recording":
+        a = m["actions"]
+        applied = a.get("applied_count")
+        if a["count"]:
+            _require(a["first_action_ns"] is not None and a["last_action_ns"] is not None
+                     and lo <= int(a["first_action_ns"]) <= int(a["last_action_ns"]) <= hi,
+                     "Manual actions outside the monotonic recording window")
+        else:
+            _require(a["first_action_ns"] is None and a["last_action_ns"] is None, "Empty action journal has timestamps")
+        replay = m["replay_scenario"]
+        if replay is not None:
+            _require(replay["path"].endswith(".goose"), "Replay reference must point to a .goose scenario")
+        if directory is not None:
+            from manual_run_artifact import summarize_actions
+            expected = summarize_actions(Path(directory) / a["journal"]["path"], a["journal"])
+            _require(all(expected[key] == value for key, value in a.items()),
+                     "Manual action metadata disagrees with journal")
+            applied = expected["applied_count"]
+            if replay is not None:
+                from run_scenario import read_scenario, scenario_window, script_document
+                source, name, _ = read_scenario(Path(directory) / replay["path"], allow_names=True)
+                phases = scenario_window(script_document(name, source.decode("utf-8-sig")))
+                _require(all(w[k] == value for k, value in phases.items()), "Replay phase durations differ from recording")
+        if applied is not None:
+            _require(applied <= a["count"], "Applied count exceeds journal count")
+            if applied == 0:
+                _require(replay is None, "No applied actions for replay")
+            elif m["status"] == "completed":
+                _require(replay is not None, "Completed manual recording missing replay")
+    for name,p in document["goose_transport"]["pairs"].items():
+        limits = [p["delivered_by_ms"][str(i)] for i in (3,10,20,100)]
+        measured = [v for v in limits if v is not None]
+        _require(measured == sorted(measured), name + ": nonmonotone delivery counts")
+        if p["matched"] is not None:
+            _require(all(v <= p["matched"] for v in measured), name + ": delivery exceeds matched count")
+        if p.get("quality_ok") is True:
+            _require(None not in (p["eligible"], p["matched"], p["lost"]) and p["eligible"] == p["matched"] + p["lost"],
+                     name + ": inconsistent observed cohort")
+            _require(bool(document["goose_transport"]["evidence"]), name + ": measured pair missing evidence")
+            observed_latencies = [p["latency_us"][k] for k in ("p50", "p95", "p99", "max")
+                                  if p["latency_us"][k] is not None]
+            _require(observed_latencies == sorted(observed_latencies), name + ": nonmonotone latency quantiles")
+        if p.get("coverage") == "complete":
+            _require(p["tx"] == p["matched"] + p["lost"] + p["ambiguous"] + p["censored"]
+                     and not any(p["kernel_capture_drops"].values()), name + ": inconsistent complete cohort")
+    fields = {k:v for k,v in document.items() if k != "outcomes"}
+    for key in ("background","fdb","final_ac5_readback"):
+        fields.setdefault(key, None)
+    _require(document["outcomes"] == _outcomes(**fields), "Recorded outcomes differ from measured fields")
+    return document
+
+
 def validate_run(document, directory=None):
     """Reject schema, scientific-accounting or optional evidence-integrity errors."""
     json.dumps(document, allow_nan=False)
@@ -218,6 +329,8 @@ def validate_run(document, directory=None):
     if error is not None:
         raise ValueError(f"{error.json_path}: {error.message}")
     m = document["metadata"]
+    if m["schema_version"] == GENERAL_SCHEMA_VERSION:
+        return _validate_general(document, directory)
     w = m["window"]
     if "mac_audit" in m:
         for node, row in m["mac_audit"].items():
@@ -246,19 +359,7 @@ def validate_run(document, directory=None):
         if p["coverage"] == "complete":
             _require(p["tx"] == p["matched"] + p["lost"] + p["ambiguous"] + p["censored"], name + ": inconsistent TX cohort")
             _require(not any(p["kernel_capture_drops"].values()), name + ": claimed complete coverage with capture drops")
-    refs = {}
-    for ref in _evidence_refs(document):
-        digest = refs.setdefault(ref["path"],ref["sha256"])
-        _require(digest == ref["sha256"], "Conflicting SHA-256 for evidence: " + ref["path"])
-    for ref, sha in refs.items():
-        relative = Path(ref)
-        _require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in ref and ":" not in ref,
-                 "Evidence path must be relative to the run")
-        if directory is not None:
-            base = Path(directory).resolve()
-            path = (base / relative).resolve()
-            _require(path.is_relative_to(base) and path.is_file() and evidence(path,base)["sha256"] == sha,
-                     "Missing or changed evidence: " + ref)
+    _validate_references(document, directory)
     if directory is not None and "canary_capture" in m:
         canary = m["canary_capture"]
         brackets = gos["clock"]["offset_brackets"]

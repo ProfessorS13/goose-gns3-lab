@@ -196,3 +196,42 @@ test("stationary is visible but every level is blocked on an unsupported project
   assert.ok(!host.all().some(n=>n.tag==="label" && n.children[0]?.textContent==="Уровень L2"));
   assert.ok(!calls.some(c=>c.route==="/background-profile" || c.route==="/live-plan" || (c.route==="/live-runs" && c.body)));
 });
+
+test("event editor preserves separate millisecond phases and derives measure from the last action",()=>{
+  const defaults={settle_s:2,rx_tail_s:1,cooldown_s:2};
+  const action='at(1750, "kc-01", "commands", [true])';
+  assert.equal(ui.phaseScript(defaults),"warmup(2000)\nrx_tail(1000)\ncooldown(2000)\n");
+  assert.deepEqual(ui.editorTiming(action,defaults),{...defaults,measure_s:1.75});
+  const script="warmup(0)\n# example\nrx_tail(1525)\ncooldown(31)\nat(0, \"kc-01\", \"cmd\", [true])\n"+action;
+  assert.deepEqual(ui.editorTiming(script,defaults),{settle_s:0,measure_s:1.75,rx_tail_s:1.525,cooldown_s:.031});
+  assert.equal(ui.editorTiming(script+"\nrx_tail(25)",defaults),null);
+  assert.equal(ui.editorTiming("cooldown(600001)",defaults),null);
+  assert.equal(ui.editorTiming("# новый сценарий",defaults).measure_s,null);
+});
+
+test("preparation reflects server-approved timing, stationary defaults and collapsed scheduler limits",async t=>{
+  const {options}=fixtures(t), read=options.request;
+  global.location=new URL("http://localhost/?labMaxLateUs=621&labMaxSkewUs=340");
+  options.request=async(route,body)=>{
+    const data=await read(route,body);
+    if(route==="/scenarios") data.window_defaults={settle_s:2,rx_tail_s:1,cooldown_s:2};
+    if(route==="/scenarios/check") data.scenario.window={rx_tail_s:.125};
+    if(route==="/live-plan") Object.assign(data.timing,{settle_s:5,measure_s:30,rx_tail_s:1,cooldown_s:2});
+    return data;
+  };
+  const host=new Element("main"), dispose=ui.scenarios(host,options);t.after(dispose);await settled();
+  const times=()=>host.all().filter(n=>n.dataset.phase).map(n=>n.children[1].textContent);
+  assert.deepEqual(times(),["2 с","0,5 с","0,125 с","2 с"]);
+  assert.match(host.text(),/Итого · 4,625 с/);
+  const advanced=host.all().find(n=>n.tag==="details" && n.children[0]?.textContent==="Допуски точности планировщика (расширенные)");
+  assert.ok(advanced && !advanced.open);
+  assert.equal(advanced.input("Максимальное опоздание, мкс").value,621);
+  assert.equal(advanced.input("Максимальный разброс группы, мкс").value,340);
+  host.button("Стационарное окно / серия уровней").onclick();
+  assert.deepEqual(times(),["5 с","30 с","1 с","2 с"]);
+  const length=host.input("Измерение, с");length.value="15";length.oninput();
+  assert.deepEqual(times(),["5 с","15 с","1 с","2 с"]);
+  assert.match(host.text(),/Итого · 23 с/);
+  host.button("Событийный сценарий").onclick();
+  assert.deepEqual(times(),["2 с","0,5 с","0,125 с","2 с"]);
+});

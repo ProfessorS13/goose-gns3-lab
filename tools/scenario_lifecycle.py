@@ -30,7 +30,7 @@ from nps_cascade_transit import visual_ports
 from ovs_profiles import effective, switch_snapshot
 from project_isolation import run_guard
 from reconcile_goose_capture import clock_snapshot, monotonic_offset
-from run_scenario import Action, read_scenario
+from run_scenario import Action, EVENT_WINDOW, read_scenario, scenario_window
 from scenario_delivery import CONFIG_EPOCHS, MANUAL_JOURNAL, TRAFFIC_PHASES, WAIT_MS, delivery, read_manual_actions
 from mandatory_checks import mandatory_checks
 from scenario_traffic import traffic_stream, validate_traffic
@@ -39,8 +39,6 @@ from timed_scenario import analyze, deadline_verdict, request, resolve_project, 
 
 TERMINAL = {"completed", "failed", "cancelled"}
 PASSIVE_NODES = {"cloud", "ethernet_hub", "ethernet_switch", "nat"}
-CAPTURE_TAIL_S = 30
-DRAIN_TAIL_MS = 5000
 WATCH_PLAN = """
 from pathlib import Path
 import json
@@ -189,6 +187,9 @@ class ScenarioRuns:
                     require_verified(read_qos(bridge, counters=True).public)
             source_file = None
             if scenario is not None:
+                document = scenario["scenario"]
+                actions = document["actions"]
+                item["window"] = dict(scenario_window(document), measure_s=actions[-1]["at_ms"] / 1000 if actions else 0)
                 write_json(folder / "scenario.json", scenario["scenario"])
                 source = scenario.get("source")
                 if source and source["format"] == "json":
@@ -198,7 +199,7 @@ class ScenarioRuns:
                     source_file = "scenario.goose"
                 script = source["content"] if source and source["format"] == "goose" else scenario["script"]
                 (folder / "scenario.goose").write_bytes(script.encode("utf-8"))
-                write_json(folder / TRAFFIC_PHASES, self.new_traffic_phases())
+                write_json(folder / TRAFFIC_PHASES, self.new_traffic_phases(item["window"]))
             if preparation is not None:
                 write_json(folder / "preflight.json", preparation)
             item = self.update(item, "starting", scenario_source=source_file)
@@ -321,7 +322,7 @@ class ScenarioRuns:
         if (tail := current.get("capture_tail")) and tail["status"] == "recording":
             tail["status"] = "interrupted"
         if (folder / TRAFFIC_PHASES).is_file():
-            phases = current.get("traffic_phases") or self.new_traffic_phases()
+            phases = current.get("traffic_phases") or self.new_traffic_phases(current.get("window", EVENT_WINDOW))
             phases["status"] = "interrupted"
             write_json(folder / TRAFFIC_PHASES, phases)
             current["traffic_phases"] = phases
@@ -521,8 +522,9 @@ class ScenarioRuns:
         return tap
 
     @staticmethod
-    def new_traffic_phases():
-        return {"format": "goose-traffic-phases/v1", "status": "unverified", "capture_tail_requested_ms": DRAIN_TAIL_MS}
+    def new_traffic_phases(window):
+        return {"format": "goose-traffic-phases/v1", "status": "unverified", "window": dict(window),
+                "capture_tail_requested_ms": round(window["rx_tail_s"] * 1000)}
 
     def publication_targets(self, folder, devices):
         source = (self.panel.args.root / "tools/device_control_client.py").read_text(encoding="utf-8")
@@ -579,13 +581,31 @@ class ScenarioRuns:
                 "active_stop_bounds_mono_ns": [max(bound[index] for bound in bounds) for index in (0, 1)],
                 "publisher_stops": stops, "background_stop_bounds_mono_ns": background_stop}
 
-    def wait_execution(self, plan, devices, end_ns, capture, cancelled, journal):
+    def wait_until(self, deadline_ns, cancelled, capture=None):
+        while True:
+            self.check_cancelled(cancelled)
+            if capture is not None and capture.poll() is not None:
+                raise ValueError("Захват OVS прервался во время прогона.")
+            remaining = (deadline_ns - time.monotonic_ns()) / 1e9
+            if remaining <= 0:
+                return
+            cancelled.wait(remaining if capture is None else min(0.25, remaining))
+
+    def wait_execution(self, plan, devices, start_ns, capture, cancelled, journal, item):
         source = (self.panel.args.root / "tools/device_control_client.py").read_text(encoding="utf-8")
         pending = {}
         confirmed = {}
         missing = False
+        window = item["window"]
+        end_ns = start_ns + round(window["measure_s"] * 1e9)
         deadline = end_ns + 6_000_000_000
         try:
+            # Device plans are armed ahead of time. Only the requested final interval before
+            # the plan's origin is warmup; assignment of deadlines is preparation overhead.
+            self.wait_until(start_ns - round(window["settle_s"] * 1e9), cancelled, capture)
+            self.update(item, "running", phase="settle")
+            self.wait_until(start_ns, cancelled, capture)
+            self.update(item, "running", phase="measure")
             with journal.open(encoding="utf-8") as log:
                 prepared, = (r for r in map(json.loads, log) if r["event"] == "plan_ready" and r["id"] == plan)
             for node, target in devices.items():
@@ -616,16 +636,17 @@ class ScenarioRuns:
                         if record["verified"]:
                             confirmed[node] = record
                 cancelled.wait(0.25)
-            # A later no_change decision does not restart the tail of an actual change.
+            # A final no_change still belongs to the event window. Applied changes end
+            # at apply_after, which can be later than the decision for the same step.
             if len(confirmed) == len(devices):
-                for key, anchor_source in (("last_applied", "last_applied"), ("last_decision", "last_no_change_decision")):
-                    anchors = [(row[key][0] - prepared["offsets_ns"][node], node, row[key][1])
-                               for node, row in confirmed.items() if row[key] is not None]
-                    if anchors:
-                        stamp, node, step = max(anchors)
-                        if 0 < stamp <= time.monotonic_ns():
-                            return dict(source=anchor_source, anchor_mono_ns=stamp, node=node, step=step)
-                        break
+                anchors = [(row[key][0] - prepared["offsets_ns"][node], key == "last_applied", node, row[key][1])
+                           for node, row in confirmed.items() for key in ("last_applied", "last_decision")
+                           if row[key] is not None]
+                if anchors:
+                    stamp, applied, node, step = max(anchors)
+                    if 0 < stamp <= time.monotonic_ns():
+                        return dict(source="last_applied" if applied else "last_no_change_decision",
+                                    anchor_mono_ns=stamp, node=node, step=step)
             return dict(source="watcher_fallback", anchor_mono_ns=time.monotonic_ns())
         except Exception:
             with ThreadPoolExecutor(max_workers=min(16, len(devices))) as pool:
@@ -693,17 +714,17 @@ class ScenarioRuns:
         tail["status"] = "unverified"
         if not timing or timing.get("status") != "complete":
             return
-        applied, decisions = [], []
+        events = []
         for group in timing["groups"]:
             due = group["host_deadline_ns"]
             for step in group["steps"]:
-                decisions.append((due + step["decision_lateness_ns"], step["node"], step["step"]))
-                if step["status"] == "applied":
-                    applied.append((due + step["apply_lateness_ns"][1], step["node"], step["step"]))
-        if not decisions:
+                applied = step["status"] == "applied"
+                late = step["apply_lateness_ns"][1] if applied else step["decision_lateness_ns"]
+                events.append((due + late, applied, step["node"], step["step"]))
+        if not events:
             return
-        stamp, node, step = max(applied or decisions)
-        deadline = stamp + tail["seconds"] * 1_000_000_000
+        stamp, applied, node, step = max(events)
+        deadline = stamp + round(tail["seconds"] * 1_000_000_000)
         if tail["source"] == "watcher_fallback":
             tail["fallback_wait_from_mono_ns"] = tail["anchor_mono_ns"]
         tail.update(source="last_applied" if applied else "last_no_change_decision",
@@ -731,7 +752,7 @@ class ScenarioRuns:
         resource_sampler.start()
         engaged = False
         manual = item.get("mode") == "manual"
-        phases = None if manual else self.new_traffic_phases()
+        phases = None if manual else self.new_traffic_phases(item["window"])
         try:
             self.check_cancelled(cancelled)
             base = f"{self.panel.args.gns3}/v2/projects/{self.panel.args.project}"
@@ -837,28 +858,30 @@ class ScenarioRuns:
                     armed = resolved[2]
                     if any(devices[node]["run"] != target["run"] for node, target in armed.items()):
                         raise ValueError("Устройство перезапустилось после снимка конфигурации.")
-                    opts = SimpleNamespace(scenario=scenario, project=self.panel.args.project,
-                                           check_targets=False, journal=folder / "plan.jsonl", lead_ms=15000)
+                    window = item["window"]
+                    opts = SimpleNamespace(scenario=scenario, project=self.panel.args.project, check_targets=False,
+                                           journal=folder / "plan.jsonl", lead_ms=15000 + round(window["settle_s"] * 1000))
                     plan, start, _ = stage(opts, resolved=resolved, cancelled=cancelled)
-                    self.update(item, "running")
-                    anchor = self.wait_execution(plan, {node: devices[node] for node in armed},
-                                                 start + actions[-1].at_ms * 1_000_000, capture, cancelled, opts.journal)
-                    tail = dict(anchor, seconds=CAPTURE_TAIL_S, status="recording",
-                                deadline_mono_ns=anchor["anchor_mono_ns"] + CAPTURE_TAIL_S * 1_000_000_000)
+                    phases.update(settle_start_mono_ns=start - round(window["settle_s"] * 1e9),
+                                  measure_start_mono_ns=start)
+                    item = self.update(item, "preparing", phase="armed", traffic_phases=phases)
+                    anchor = self.wait_execution(plan, {node: devices[node] for node in armed}, start,
+                                                 capture, cancelled, opts.journal, item)
+                    phases["measure_end_mono_ns"] = anchor["anchor_mono_ns"]
                     clock_log = folder / "capture-clock.jsonl"
-                    item = self.update(item, "running", phase="active_tail", capture_tail=tail,
-                                       capture_tail_requested_ms=DRAIN_TAIL_MS)
-                    self.wait_capture_tail(clock_log, tail, capture, cancelled)
                     self.check_cancelled(cancelled)
                     item = self.update(item, "running", phase="quiescing")
                     phases.update(self.stop_active_traffic(client_source, publishers, stop_background, initial_clock))
-                    phases["drain_deadline_mono_ns"] = phases["active_end_mono_ns"] + DRAIN_TAIL_MS * 1_000_000
+                    tail_ms = phases["capture_tail_requested_ms"]
+                    phases["drain_deadline_mono_ns"] = phases["active_end_mono_ns"] + tail_ms * 1_000_000
+                    tail = dict(anchor, seconds=window["rx_tail_s"], status="recording",
+                                deadline_mono_ns=phases["drain_deadline_mono_ns"])
+                    item = self.update(item, "running", phase="rx_tail", capture_tail=tail,
+                                       capture_tail_requested_ms=tail_ms, traffic_phases=phases)
                     counters_active = self.boundary_counters(folder, "active", counter_taps)
-                    item = self.update(item, "running", phase="draining", traffic_phases=phases)
                     write_json(folder / TRAFFIC_PHASES, phases)
-                    drain = {"status": "recording", "deadline_mono_ns": phases["drain_deadline_mono_ns"]}
-                    self.wait_capture_tail(clock_log, drain, capture, cancelled)
-                    phases["drain_observed_end_mono_ns"] = drain["observed_end_mono_ns"]
+                    self.wait_capture_tail(clock_log, tail, capture, cancelled)
+                    phases["drain_observed_end_mono_ns"] = tail["observed_end_mono_ns"]
                     self.check_cancelled(cancelled)
             capture_completed = True
             sampling_stop.set()
@@ -982,7 +1005,9 @@ class ScenarioRuns:
                         tail["status"] = "interrupted"
                     if status == "completed" and tail["status"] != "verified":
                         status = "failed"
-                        error = "Не подтверждены 30 секунд записи после последнего действия сценария."
+                        error = "Не подтверждена заданная длительность дозаписи RX после последнего действия сценария."
+                    if tail["status"] == "verified":
+                        phases["measure_end_mono_ns"] = tail["anchor_mono_ns"]
                 if phases["status"] != "verified" and ("active_end_ns" in phases or cancelled.is_set()):
                     phases["status"] = "interrupted"
                 item["traffic_phases"] = phases
@@ -1003,6 +1028,12 @@ class ScenarioRuns:
                         item["mandatory_checks"] = delivery_report["mandatory_checks"]
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as failure:
                     logging.warning("scenario delivery %s: %s", item["id"], failure)
+        if not manual and status == "completed":
+            item = self.update(item, "running", phase="cooldown")
+            try:
+                self.wait_until(time.monotonic_ns() + round(item["window"]["cooldown_s"] * 1e9), cancelled)
+            except ValueError as failure:
+                status, error = "cancelled", str(failure)
         return item, status, error
 
     def snapshot_qos(self, path, item, bridges):
