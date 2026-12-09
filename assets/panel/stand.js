@@ -39,15 +39,12 @@
     return guide;
   }
   function endpoints(project, call, signal) {
-    return (path, data) => call("/panel/" + encodeURIComponent(project) + path +
+    return (path, data, subSignal) => call("/panel/" + encodeURIComponent(project) + path +
       (data !== undefined && !new URL(path, location.origin).searchParams.has("stand")
-        ? (path.includes("?") ? "&" : "?") + "stand=1" : ""), data, signal);
+        ? (path.includes("?") ? "&" : "?") + "stand=1" : ""), data, subSignal ? AbortSignal.any([signal,subSignal]) : signal);
   }
-  async function inventory(request) {
-    const [stand, matrix] = await Promise.all([request("/stand"), request("/project-qos").catch(error => {
-      if (error.status !== 404) throw error;
-      return {ports:[], profiles:[], preflight:{passed:false, violations:[error.message]}};
-    })]);
+  async function inventory(request, showSnapshot) {
+    const {stand,matrix}=await window.GooseUI.standSnapshot(request,showSnapshot);
     const nodes=stand.nodes.map(n => ({...n, id:n.node_id}));
     const reports=new Set(matrix.ports.map(r=>r.port));
     for (const [port,link] of Object.entries(stand.ports)) {
@@ -64,23 +61,24 @@
       : lock.reason || "Идёт измерение. Применение изменений и опрос счётчиков приостановлены.";
   }
   function blocked(lock) { return !lock || lock.status_known !== true || lock.blocked !== false; }
-  function poll(request, tick, alive) {
-    let timer;
-    async function run() {
-      if (!alive()) return;
+  function poll(request, tick, alive, scope, inheritedLock) {
+    let lock = pendingLock(), timer;
+    const stop = inheritedLock ? () => {} : window.GooseUI.visiblePoll({
+      signal:scope, allowed:alive,
+      read:s => request("/console-lock",undefined,s),
+      update:data => { lock=data; },
+      active:data => data.blocked || data.scenario_active,
+      onError:error => { lock={status_known:false,blocked:true,reason:error.message}; },
+    });
+    async function update() {
       try {
-        if (!document.hidden) {
-          let lock;
-          try { lock = await request("/console-lock"); }
-          catch (error) { lock = {status_known:false, blocked:true, reason:error.message}; }
-          if (alive()) await tick(lock);
-        }
-      } finally { if (alive()) timer = setTimeout(run, 1000); }
+        if (alive() && document.visibilityState === "visible") await tick(inheritedLock?.() || lock);
+      } finally { if (alive()) timer=setTimeout(update,2000); }
     }
-    run().catch(() => {});
-    return () => clearTimeout(timer);
+    void update();
+    return () => { stop(); clearTimeout(timer); };
   }
-  function dock(host, project, id, call, configure, closeDock) {
+  function dock(host, project, id, call, configure, closeDock, inheritedLock) {
     const controller = new AbortController();
     const request = endpoints(project, call, controller.signal);
     let ctx, stop, active = true, locked = true;
@@ -109,7 +107,7 @@
           catch { ctx.counters = null; }
         } else if (locked) ctx.counters = {paused:true,ports:{}};
         paint();
-      }, alive);
+      }, alive, controller.signal, inheritedLock);
     }
     load().catch(e => { if (alive()) host.replaceChildren(el("p","gs-error",e.message),button("Закрыть",closeDock)); });
     return {dispose() { active=false; stop?.(); controller.abort(); }, paused:() => locked};
@@ -118,11 +116,14 @@
   function mount(host, options) {
     const {project, call, objectId, port:initialPort} = options;
     const controller = new AbortController();
-    const request = endpoints(project, call, controller.signal);
+    let view = new AbortController();
+    const fetchProject = endpoints(project, call, controller.signal);
+    const request = (path, body, signal) => fetchProject(path, body, body === undefined ?
+      (signal ? AbortSignal.any([signal,view.signal]) : view.signal) : signal);
     let data, target, detail, base, value, errors=[], plan, overwrite=false, baseline=null;
     let section="queues", focusBridge, busy=false, loading=true, generation=0, stopPoll, modal, active=true;
     let uiState={}, catalog=null, peerTelemetry={}, telemetryAt=0, mapTelemetry={}, mapAt=0, mapRequest=null;
-    let lock=pendingLock(), counters=null, lastMessage="", badMessage=false;
+    let lock=pendingLock(), counters=null, lastMessage="", badMessage=false, snapshotShown=false;
     let bgEditor=null;
     const expanded = new Set();
     const pendingDevices=new Map();
@@ -203,6 +204,10 @@
     }
     function paintBanners() {
       banners.replaceChildren();
+      if (data?.matrix?.ports?.length && network()) {
+        const ports=data.matrix.ports.filter(r=>!r.unmanaged);
+        banners.append(window.GooseUI.StatusBadge({ok:ports.filter(r=>r.verified && !r.drift?.length).length,total:ports.length}));
+      }
       if (blocked(lock)) banners.append(el("p","gs-warn",lockMessage(lock)));
       if (target?.kind==="node" && selectedNode()?.kind==="device" && errors.length) {
         banners.append(el("div","gs-error",errors.join("\n")));
@@ -318,6 +323,7 @@
         uiState,onChange:(next,issues)=>{value=next;errors=issues||[];plan=null;lastMessage="";paintFooter();paintBanners();}});
     }
     async function select(t, tab, bridge) {
+      view.abort(); view=new AbortController();
       const ticket=++generation;
       target=t; section=tab; plan=null; overwrite=false; baseline=null; lastMessage="";errors=[]; loading=true;
       uiState={}; catalog=null; peerTelemetry={}; telemetryAt=0;
@@ -477,7 +483,19 @@
       return readTelemetry(peers);
     }
     async function init() {
-      data=await inventory(request); if(!alive())return;
+      data=await inventory(request, summary => {
+        if (!alive() || !summary.intent) return;
+        snapshotShown=true;
+        const c = summary.intent;
+        const cached = summary.readback;
+        heading.textContent = "Общий профиль сети";
+        body.replaceChildren(window.GooseUI.KeyValueRow({name:"Уставка",value:c.common_config?.limit_kbps != null ?
+          c.common_config.limit_kbps/1000+" Мбит/с" : c.profile_id,state:"intent",source:"Конфигурация проекта"}));
+        if (cached?.ports) {
+          body.append(window.GooseUI.StatusBadge({ok:cached.ports.filter(r=>r.verified&&!r.drift?.length).length,total:cached.ports.length}),
+            window.GooseUI.KeyValueRow({name:"Последняя сверка",value:summary.readback_at,state:"fact",source:"Сохранённый readback"}));
+        } else body.append(window.GooseUI.KeyValueRow({name:"Факт",state:"missing",reason:"Ожидается первый ответ ядра",source:"Linux tc / OVSDB"}));
+      }); if(!alive())return;
       const n=nodeById(objectId);
       if(initialPort && data.matrix.ports.some(r=>r.port===initialPort))
         await select({kind:"port",port:initialPort},"queues",data.stand.ports?.[initialPort]?.bridge);
@@ -504,9 +522,13 @@
           if(alive() && section==="facts")paintBody();
         }
         await observed;
-      },alive);
+      },alive,controller.signal);
     }
-    init().catch(e=>{if(alive()){body.textContent="Данные стенда недоступны.";showError(e);}});
+    init().catch(e=>{
+      if (!alive()) return;
+      if (!snapshotShown) body.textContent="Данные стенда недоступны.";
+      showError(e);
+    });
     function beforeUnload(e) { if(bgEditor?.dirty() || changes().length || errors.length){e.preventDefault();e.returnValue="";} }
     window.addEventListener("beforeunload",beforeUnload);
     return {leave,dirty:()=>!!bgEditor?.dirty() || !!changes().length || !!errors.length,dispose() {

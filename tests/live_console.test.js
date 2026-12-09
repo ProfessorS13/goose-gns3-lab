@@ -26,10 +26,10 @@ test("live calculator follows the server envelope, including strict integer L1 l
   const changed=ui.calculate({...contract,l1_overhead_bytes:10,l1_limit_kbps:15000,max_rate_l2_kbps:20000},
     {frame_bytes:64,rate_kbps:12972,pcp:0});
   assert.equal(changed.max,12972);
-  for(const m of ["matrix","stationary"])assert.equal(ui.loadSpec(contract,m,saved,30).frame_bytes,contract.matrix_frame_bytes);
+  assert.equal(ui.loadSpec(contract,"stationary",saved,30).frame_bytes,contract.matrix_frame_bytes);
   for(const m of ["event","trial"])assert.equal(ui.loadSpec(contract,m,saved,30).frame_bytes,64);
-  assert.equal(ui.loadSpec(contract,"matrix",saved,0).rate_kbps,0);
-  assert.throws(()=>ui.loadSpec(contract,"matrix",saved,110));
+  assert.equal(ui.loadSpec(contract,"stationary",saved,0).rate_kbps,0);
+  assert.throws(()=>ui.loadSpec(contract,"stationary",saved,110));
   assert.ok(ui.profileError(contract,{...saved,tbf_mbps:100}));
 });
 
@@ -85,14 +85,14 @@ function fixtures(t,initial=free,runtime=bg.runtime){
   return {options,calls,setState:s=>{state=s;}};
 }
 const settled=()=>new Promise(r=>setImmediate(r));
-test("all three guarded launch modes keep read-only readiness available while another trial runs",async t=>{
+test("both guarded launch modes keep read-only readiness available while another trial runs",async t=>{
   const {options,calls}=fixtures(t,{...free,active:{id:"other",mode:"trial",status:"running",progress:{}}});
   const host=new Element("main"), dispose=ui.scenarios(host,options);t.after(dispose);await settled();
   assert.ok(host.all().some(n=>n.className==="gl-left"));assert.ok(host.all().some(n=>n.className==="gl-right"));
   const css=fs.readFileSync(path.join(root,"assets/panel/live.css"),"utf8");
   assert.match(css,/\.gl-layout\s*\{[^}]*grid-template-columns:minmax\(0,3fr\) minmax\(320px,2fr\)/);
   assert.match(css,/\.gl-field :is\(input, select\)[^}]+color-scheme:light/);
-  for(const [switchTo,start] of [["Событийный сценарий","Запустить сценарий"],["Стационарное окно (live)","Запустить окно"],["Матрица (Звезда vs Каскад)","Запустить матрицу"]]){
+  for(const [switchTo,start] of [["Событийный сценарий","Запустить сценарий"],["Стационарное окно / серия уровней","Запустить окно"]]){
     host.button(switchTo).onclick();assert.equal(host.button(start).disabled,true);
     assert.match(host.text(),/Стенд занят/);
     const count=calls.length;const probe=host.button("Проверить перед запуском");assert.equal(probe.disabled,false);
@@ -158,24 +158,41 @@ test("the TBF contract and its expected ELF remain visible at idle, under active
   }
 });
 
-test("the paired matrix always plans and submits its 30-second window after a different stationary window",async t=>{
+test("the stationary control submits the selected project and window duration",async t=>{
   const {options,calls}=fixtures(t);
   const original=options.request;
   let planned;
-  const matrixPlan=new Promise(resolve=>{planned=resolve;});
+  const stationaryPlan=new Promise(resolve=>{planned=resolve;});
   options.request=async(route,body)=>{
     const result=await original(route,body);
-    if(route==="/live-plan"&&body.mode==="matrix"&&body.measure_s!=null)planned(body);
+    if(route==="/live-plan"&&body.mode==="stationary"&&body.measure_s===15)planned(body);
     return result;
   };
   const host=new Element("main"),dispose=ui.scenarios(host,options);t.after(dispose);await settled();
-  host.button("Стационарное окно (live)").onclick();
+  assert.doesNotMatch(host.text(),/Матрица \(Звезда vs Каскад\)/);
+  host.button("Стационарное окно / серия уровней").onclick();
   const length=host.input("Измерение, с");length.value="15";length.oninput();
-  host.button("Матрица (Звезда vs Каскад)").onclick();
-  assert.match(host.text(),/окно 30 с/);
-  assert.equal((await matrixPlan).measure_s,30);
+  assert.deepEqual((await stationaryPlan).topologies,["cascade"]);
   await settled();
-  assert.equal(host.button("Запустить матрицу").disabled,false);
-  await host.button("Запустить матрицу").onclick();
-  assert.equal(calls.find(c=>c.route==="/live-runs"&&c.body?.mode==="matrix").body.measure_s,30);
+  await host.button("Запустить окно").onclick();
+  assert.equal(calls.find(c=>c.route==="/live-runs"&&c.body?.mode==="stationary").body.measure_s,15);
+  assert.equal(calls.some(c=>c.body?.mode==="matrix"),false);
+});
+
+test("stationary is visible but every level is blocked on an unsupported project", async t=>{
+  const {options,calls}=fixtures(t);
+  options.project="aaaa0000-0000-4000-8000-000000000001";
+  const request=options.request;
+  options.request=async(route,body)=>{
+    if(route==="/live-preflight")return {ready:false,stationary_supported:false,event_ready:true,lock:free.lock,issues:[]};
+    return request(route,body);
+  };
+  const host=new Element("main"),dispose=ui.scenarios(host,options);t.after(dispose);await settled();
+  assert.equal(host.button("Запустить сценарий").disabled,false);
+  host.button("Стационарное окно / серия уровней").onclick();
+  assert.equal(host.button("Запустить окно").disabled,true);
+  assert.match(host.text(),/c05a041c.*star и cascade/s);
+  assert.match(host.text(),/ручная запись на вкладке «Схема и устройства»/);
+  assert.ok(!host.all().some(n=>n.tag==="label" && n.children[0]?.textContent==="Уровень L2"));
+  assert.ok(!calls.some(c=>c.route==="/background-profile" || c.route==="/live-plan" || (c.route==="/live-runs" && c.body)));
 });

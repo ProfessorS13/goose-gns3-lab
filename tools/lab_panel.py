@@ -28,7 +28,7 @@ from zipfile import BadZipFile
 import background_node as bg
 import live_background
 import live_contract
-from live_jobs import Jobs, plan as live_plan
+from live_jobs import Jobs, STATIONARY_UNSUPPORTED, plan as live_plan
 from capture_goose_taps import GOOSE_FILTER
 from config_core import canonical_bytes, project_hash, validate
 from lab_catalog import project_catalog, project_topology, redundancy_projects
@@ -1526,7 +1526,8 @@ class Panel:
         if changes is not None:
             if set(changes) != {"stream", "run", "revision", "values"}:
                 raise ValueError("Ожидаются stream, run, revision и values.")
-            if changes["run"] != run:
+            expected_run = changes["run"] if event is None else event["_expected_runtimes"].get(item, {}).get("run")
+            if expected_run != run:
                 return {"error": "Устройство перезапустилось. Загрузите текущие значения."}
             command.update(action="set", revision=changes["revision"], values=changes["values"], id=uuid4().hex)
         if event is not None:
@@ -1900,9 +1901,26 @@ class Panel:
             return dict(updated, errors=[])
 
 
+def post_access(tail):
+    """Classify panel POSTs independently of the query string. New settings routes default to LOCK_SH."""
+    if tail in (["live-plan"], ["generate-dataset"], ["scenarios", "check"]):
+        return "read"
+    if len(tail) == 3 and tail[0] == "scenarios" and tail[2] == "prepare":
+        return "read"
+    if tail in (["live-runs"], ["scenario-runs", "manual"]) or (
+            len(tail) == 3 and tail[0] == "scenarios" and tail[2] == "play"):
+        return "run"
+    if len(tail) == 3 and tail[0] in ("live-runs", "scenario-runs") and tail[2] == "stop":
+        return "stop"
+    if len(tail) == 3 and tail[0] == "node" and tail[2] == "dataset":
+        return "dataset"
+    return "settings"
+
+
 def handler(args, contexts):
     panels = {panel.args.project: panel for panel in contexts}
     live_jobs = Jobs(panels)
+    snapshots = stand_console.SnapshotCache()
     origin = args.origin
     saved_review = SavedReview()
     activation_lock = Lock()
@@ -1981,6 +1999,14 @@ def handler(args, contexts):
                 except (OSError, subprocess.SubprocessError):
                     return self.reply(502, {"error": "Не удалось подтвердить подключение. Проверьте состояние проекта."})
             if panel is None:
+                if len(parts) == 3 and parts[0] == "panel" and parts[2] in {"live-plan", "live-runs", "live-preflight"}:
+                    try:
+                        UUID(parts[1])
+                    except ValueError:
+                        return self.reply(400, {"error": "Некорректный UUID проекта."})
+                    if parts[1] not in bg.PORTS and (save or parts[2] == "live-preflight"):
+                        return self.reply(409, {"error": STATIONARY_UNSUPPORTED, "ready": False,
+                                                "stationary_supported": False})
                 return self.reply(404, {"error": "Панель GOOSE не подключена к этому проекту.",
                                         "can_activate": provisioning.is_file()})
             self.panel = panel
@@ -1992,29 +2018,29 @@ def handler(args, contexts):
                     if tail == ["background-profile"]:
                         if save:
                             def save_source(body):
-                                with live_jobs.admission_check(panel), stand_console.shared_lease():
+                                with live_jobs.admission_check(panel):
                                     saved = live_background.save_profile(panel, body)
                                 return dict(saved, runtime=live_background.runtime(panel), lock=live_jobs.lock_state(panel))
                             return self.topology_action(save_source)
                         return self.reply(200, {"profile":live_background.profile(panel),
                                                 "runtime":live_background.runtime(panel),"lock":live_jobs.lock_state(panel)})
-                    if not save and tail == ["live-preflight"]:
-                        return self.reply(200, live_jobs.preflight(panel))
-                    if save and tail == ["live-plan"]:
-                        return self.topology_action(lambda body: live_plan(panel, body))
-                    if tail == ["live-runs"]:
-                        if save:
-                            return self.topology_action(lambda body: live_jobs.start(panel, body))
-                        return self.reply(200, live_jobs.state(panel))
-                    if len(tail) == 3 and tail[0] == "live-runs":
-                        ident = UUID(tail[1]).hex
-                        if save and tail[2] == "stop":
-                            return self.topology_action(lambda body: live_jobs.stop(ident), max_bytes=64)
-                        if not save:
-                            path = live_jobs.artifact(panel, ident, tail[2])
-                            if tail[2] in ("report","json"):
-                                return self.reply(200, json.loads(path.read_bytes()))
-                            return self.download_artifact(path, path.name, path.stat().st_size)
+                if not save and tail == ["live-preflight"]:
+                    return self.reply(200, live_jobs.preflight(panel))
+                if save and tail == ["live-plan"]:
+                    return self.topology_action(lambda body: live_plan(panel, body))
+                if tail == ["live-runs"]:
+                    if save:
+                        return self.topology_action(lambda body: live_jobs.start(panel, body))
+                    return self.reply(200, live_jobs.state(panel))
+                if len(tail) == 3 and tail[0] == "live-runs":
+                    ident = UUID(tail[1]).hex
+                    if save and tail[2] == "stop":
+                        return self.topology_action(lambda body: live_jobs.stop(ident), max_bytes=64)
+                    if not save:
+                        path = live_jobs.artifact(panel, ident, tail[2])
+                        if tail[2] in ("report","json"):
+                            return self.reply(200, json.loads(path.read_bytes()))
+                        return self.download_artifact(path, path.name, path.stat().st_size)
                 history_prefix = ["panel", panel.args.project, "history"]
                 if not save and parts[:3] == history_prefix:
                     history = History(panel.args.state, panel.args.project)
@@ -2031,8 +2057,9 @@ def handler(args, contexts):
                 if not save and parts == ["panel", panel.args.project, "map"]:
                     return self.reply(200, panel.map_telemetry())
                 if not save and len(parts) == 3 and parts[2] in {"stand", "stand-counters", "console-lock"}:
-                    reader = {"stand": stand_console.inventory, "stand-counters": stand_console.counters,
-                              "console-lock": stand_console.lock_status}[parts[2]]
+                    if parts[2] == "stand":
+                        return self.reply(200, stand_console.inventory(panel, TERMINAL, snapshots))
+                    reader = stand_console.counters if parts[2] == "stand-counters" else stand_console.lock_status
                     return self.reply(200, reader(panel, TERMINAL))
                 if not save and parts == ["panel", panel.args.project, "metrics"]:
                     return self.reply(200, panel.metrics(parse_qs(address.query).get("link", [None])[0]))
@@ -2168,7 +2195,10 @@ def handler(args, contexts):
                 if parts == ["panel", panel.args.project, "project-qos"]:
                     if save:
                         return self.topology_action(lambda body: project_qos.post(panel, body, TERMINAL), max_bytes=65536)
-                    return self.reply(200, project_qos.get(panel))
+                    modes = parse_qs(address.query, keep_blank_values=True).get("mode", ["full"])
+                    if len(modes) != 1:
+                        raise ValueError("Укажите один режим чтения QoS.")
+                    return self.reply(200, project_qos.read_view(panel, modes[0], snapshots))
                 if save and parts == ["panel", panel.args.project, "common-qos"]:
                     return self.topology_action(lambda body: project_qos.post(panel, body, TERMINAL, common=True),
                                                 max_bytes=65536)
@@ -2184,14 +2214,7 @@ def handler(args, contexts):
                         if "apply_config" in body or "preview_config" in body:
                             if "preview_config" in body:
                                 return panel.change_node(item, body)
-                            def apply(event):
-                                # An explicit manual experiment records its own parameter changes.
-                                # Ordinary edits contend with the same lease as offline CLI calibrations.
-                                if event is not None or panel.args.project not in bg.PORTS:
-                                    return panel.change_node(item, body, event)
-                                with stand_console.shared_lease():
-                                    return panel.change_node(item, body)
-                            return panel.scenario_runs.manual_action("config", item, apply)
+                            return panel.change_node(item, body)
                         if (current := panel.scenario_runs.status()) and current["status"] not in TERMINAL:
                             raise ScenarioConflict("Управление узлом доступно после завершения прогона.")
                         return panel.change_node(item, body)
@@ -2203,7 +2226,8 @@ def handler(args, contexts):
                     item = str(UUID(parts[3]))
                     if save:
                         return self.topology_action(lambda body: panel.configure_qos(item, body))
-                    return self.reply(200, panel.configure_qos(item))
+                    return self.reply(200, snapshots.read((panel.args.project, "qos", item),
+                                                          lambda: panel.configure_qos(item)))
                 port_actions = {"ovs-port": panel.add_ovs_port, "ovs-port-remove": panel.remove_ovs_port,
                                 "ovs-port-rename": panel.rename_ovs_port}
                 if save and len(parts) == 5 and parts[:3] == ["panel", panel.args.project, "node"] and parts[4] in port_actions:
@@ -2322,8 +2346,22 @@ def handler(args, contexts):
                 raise ValueError("Укажите поток публикации.")
             try:
                 if save:
+                    @contextmanager
+                    def authorize(active):
+                        if (active and active.get("project") == self.panel.args.project and active.get("mode") == "manual"
+                                and active.get("status") == "running" and isinstance(changes.get("run"), str)
+                                and changes["run"] and changes["run"] == active.get("id")):
+                            if self.panel.scenario_runs.cancelled.is_set():
+                                raise stand_console.ConsoleLocked("Ручная запись завершает сбор.")
+                            yield
+                            return
+                        with stand_console.shared_lease():
+                            if active and active["status"] not in TERMINAL:
+                                raise stand_console.ConsoleLocked("Команда не относится к текущей ручной записи.")
+                            yield
                     result = self.panel.scenario_runs.manual_action(
-                        "dataset", item, lambda event: self.panel.dataset_command(item, stream, changes, event))
+                        "dataset", item, lambda event: self.panel.dataset_command(item, stream, changes, event),
+                        authorize=authorize)
                 else:
                     result = self.panel.dataset_command(item, stream)
             except subprocess.SubprocessError:
@@ -2366,22 +2404,24 @@ def handler(args, contexts):
         def do_POST(self):
             address = urlsplit(self.path)
             parts = address.path.strip("/").split("/")
-            strict = parse_qs(address.query).get("stand") == ["1"]
-            if len(parts) >= 3 and parts[2] in {"live-runs", "live-plan", "background-profile"}:
-                # These operations own their appropriate lease, or perform a pure calculation.
+            if len(parts) < 3 or parts[0] != "panel" or self.headers.get("Origin") != origin:
                 return self.process(True)
-            panel = panels.get(parts[1]) if len(parts) >= 3 and parts[0] == "panel" else None
-            ordinary_ovs = panel and panel.args.project in bg.PORTS and (
-                parts[2:] in (["project-qos"], ["common-qos"]) or
-                len(parts) == 5 and parts[2] == "node" and parts[4] in {"ovs", "qos"})
-            if not panel or self.headers.get("Origin") != origin or not (strict or ordinary_ovs):
+            project = parts[1]
+            panel = panels.get(project)
+            tail = parts[2:]
+            if not panel and not (tail == ["activate"] and provisioning.is_file()):
+                return self.process(True)
+            if post_access(tail) != "settings":
                 return self.process(True)
             try:
                 with stand_console.shared_lease():
-                    current = panel.scenario_runs.status()
-                    if strict and current and current["status"] not in TERMINAL:
+                    current = panel.scenario_runs.status() if panel else None
+                    if current and current["status"] not in TERMINAL:
                         raise stand_console.ConsoleLocked("Активен сценарий испытаний.")
-                    return self.process(True)
+                    try:
+                        return self.process(True)
+                    finally:
+                        snapshots.forget_project(project)
             except stand_console.ConsoleLocked as exc:
                 return self.reply(409, {"error": str(exc)})
 

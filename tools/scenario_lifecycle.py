@@ -232,16 +232,18 @@ class ScenarioRuns:
         return {"actions": rows[-200:] if rows is not None else None,
                 "total": len(rows or ()), "start_ns": item.get("capture_start_ns")}
 
-    def manual_action(self, kind, node, action):
-        with self.lock:
+    def manual_action(self, kind, node, action, *, authorize=None):
+        with self.lock, ExitStack() as access:
             item = self.status()
+            if authorize is not None:
+                access.enter_context(authorize(item))
             if not item or item["status"] in TERMINAL:
                 return action(None)
             if item.get("mode") != "manual" or item["status"] != "running" or self.cancelled.is_set():
                 raise ValueError("Изменение доступно во время активной ручной записи или после завершения прогона.")
             path = self.root / item["id"] / MANUAL_JOURNAL
             event = {"kind": kind, "node": node, "requested_ns": time.time_ns(), "status": "uncertain"}
-            if kind == "config":
+            if kind == "config" or authorize is not None:
                 event["_expected_runtimes"] = self.manual_runtimes
             # Open before touching the device so a missing journal prevents the command.
             with path.open("a", encoding="utf-8") as output:

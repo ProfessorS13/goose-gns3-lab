@@ -309,8 +309,10 @@ class ConsoleTests(unittest.TestCase):
                     self.assertEqual(request.reply.call_args.args[0],409)
                     request.process.assert_not_called()
             request.path = "/panel/fixture/node/x/topology"
-            request.do_POST()
-            request.process.assert_called_once_with(True)
+            with patch.object(stand, "shared_lease", return_value=nullcontext()):
+                request.do_POST()
+            self.assertEqual(request.reply.call_args.args[0], 409)
+            request.process.assert_not_called()
 
     def test_unknown_queue_is_not_zero_and_root_drops_are_not_double_counted(self):
         with tempfile.TemporaryDirectory() as directory:

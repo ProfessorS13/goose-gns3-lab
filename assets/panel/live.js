@@ -5,8 +5,9 @@
     "0cb5c3a1-2e64-4c1a-96df-1f4ad795c15d": "cascade",
     "70513301-9584-4153-8d63-efad9f24c7f8": "star",
   };
+  const stationaryReason="Стационарный исполнитель и закреплённый ELF c05a041c… поддерживают только профили star и cascade.";
   const topologyNames = {cascade:"Каскад", star:"Звезда"};
-  const modeNames = {event:"Событийный сценарий", manual:"Ручная запись", stationary:"Стационарное окно", matrix:"Матрица", trial:"Пробный запуск bg-01"};
+  const modeNames = {event:"Событийный сценарий", manual:"Ручная запись", stationary:"Стационарное окно / серия уровней", trial:"Пробный запуск bg-01"};
   const statuses = {starting:"ПОДГОТОВКА", running:"ВЫПОЛНЯЕТСЯ", passed:"PASS", completed:"ЗАВЕРШЁН", warn:"WARN", failed:"FAIL", stopped:"ОСТАНОВЛЕН", cancelled:"ОСТАНОВЛЕН"};
   const phases = {prepare:"Переключение",switching:"Переключение",switch:"Переключение",window:"Прогрев",settle:"Прогрев",settling:"Прогрев",
     measure:"Измерение",measuring:"Измерение",queues:"Чтение очередей",cooldown:"Выдержка",readback:"AC-5",restore:"AC-5",restoring:"AC-5",running:"Выполнение"};
@@ -307,6 +308,7 @@
   }
   function scenarios(host,options) {
     const {project,request,readContract,initialScenario,workspaceUrl}=options, ctl=new AbortController();
+    const supported=Object.hasOwn(projects,project);
     const screen=el("section","gl-live gl-lab"), title=el("h1","gp-page-title","Сценарии и испытания");
     const nav=el("nav","gp-experiment-nav");nav.setAttribute("aria-label","Сценарии и испытания");
     const edit=el("a","","Редактор сценариев"), test=el("a","","Подготовка и запуск"), manual=el("a","","Ручная запись");
@@ -325,24 +327,25 @@
     const current=section(right,"Текущий / последний прогон"),currentBody=el("div");current.append(currentBody);
     const history=section(right,"Недавние прогоны"),list=el("div");history.append(list);
     let c,bg,draft,collection=[],eventId="",item,validPlan=false,planMsg="",deadlines={},withBg=false;
-    let mode="event",topos=["cascade","star"],levels=[],level,repeat=3,settle=0,cooldown=0,measure,estimate;
+    let mode="event",level,settle=0,cooldown=0,measure,estimate;
     let runs,checks,checkBusy=false,pending=false,ready=false,loading=false,stopPending=false,message="",planError="",planTimer,planGen=0,scenarioGen=0,stateGen=0;
     const alive=()=>!ctl.signal.aborted;
     const analysisUrl=job=>workspaceUrl("analysis",["event","manual"].includes(job.mode)?{labRun:job.id}:{labLive:job.id}).href;
-    for(const k of ["event","stationary","matrix"]) {
-      const label={event:"Событийный сценарий",stationary:"Стационарное окно (live)",matrix:"Матрица (Звезда vs Каскад)"}[k];
+    for(const k of ["event","stationary"]) {
+      const label={event:"Событийный сценарий",stationary:modeNames.stationary}[k];
       const b=button(label,()=>{if(mode===k||pending)return;mode=k;message="";draw();},"gl-mode");
       b.dataset.mode=k;modes.append(b);
     }
     function payload() {
-      return {mode,topologies:mode==="stationary"?[projects[project]]:[...topos],levels:mode==="stationary"?[level]:[...levels],
-        repeats:mode==="stationary"?1:repeat,settle_s:settle,measure_s:mode==="matrix"?c.duration_s_default:measure,cooldown_s:cooldown};
+      return {mode,topologies:[projects[project]],levels:[level],
+        repeats:1,settle_s:settle,measure_s:measure,cooldown_s:cooldown};
     }
     function eventBody() {
       return {revision:item.revision,deadlines:{...deadlines},traffic:withBg && draft.rate_kbps>0 ?
         {source:"bg-01",target:bg.runtime.target_name,pcp:draft.pcp,frame_bytes:draft.frame_bytes,rate_kbps:draft.rate_kbps}:null};
     }
     function inputError() {
+      if(mode==="stationary" && !supported)return checks?.stationary_reason || stationaryReason;
       if(!ready)return "Читаем параметры стенда.";
       if(mode==="event"){
         if(!item||!validPlan)return planMsg || "Выберите и проверьте сценарий.";
@@ -350,20 +353,19 @@
         if(withBg)return calculate(c,draft).error || (!bg.runtime.target_name?"Не подтверждён получатель фона.":"");
       } else {
         if(!Number.isSafeInteger(settle)||settle<0||!Number.isSafeInteger(cooldown)||cooldown<0)return "Проверьте длительности фаз.";
-        if(mode==="matrix" && (!levels.length || !topos.length || !Number.isSafeInteger(repeat) || repeat<1 || repeat>3))
-          return "Выберите топологии, уровни и число повторов.";
         if(mode==="stationary" && (!Number.isSafeInteger(measure)||measure<c.duration_s_min||measure>c.duration_s_max))return "Длительность окна вне диапазона.";
         if(!estimate)return planError || "Вычисляется план окон.";
       }
       return "";
     }
     function controls(){
-      const why=gate(runs,pending) || inputError() || (!checks?.ready?"Проверка готовности стенда ещё не пройдена.":"");
+      const readyForMode=mode==="event" && !supported ? checks?.event_ready : checks?.ready;
+      const why=gate(runs,pending) || inputError() || (!readyForMode?"Проверка готовности стенда ещё не пройдена.":"");
       start.disabled=Boolean(why);start.title=why;
       reason.textContent=message || why || "Стенд готов к запуску.";
       reason.dataset.state=why?"wait":"ok";
       for(const b of modes.children){b.disabled=pending;b.setAttribute("aria-pressed",String(b.dataset.mode===mode));}
-      start.textContent={event:"Запустить сценарий",stationary:"Запустить окно",matrix:"Запустить матрицу"}[mode];
+      start.textContent={event:"Запустить сценарий",stationary:"Запустить окно"}[mode];
       preButton.disabled=checkBusy;preButton.textContent=checkBusy?"Проверяем…":"Проверить перед запуском";
     }
     function paintRight(){
@@ -377,7 +379,7 @@
         const observed=await request("/live-runs"); if(!alive() || stamp!==stateGen)return;
         const finished=Boolean(runs?.active && !observed.active);
         runs=observed;if(!runs.active)stopPending=false;paintRight();
-        if(finished){if(!ready)await init();else await observe();}
+        if(finished && !ready)await init();
       } catch(e){if(alive()&&stamp===stateGen){runs=null;message=e.message;paintRight();}}
     }
     async function observe(){
@@ -389,7 +391,7 @@
     }
     function budget() {
       summary.replaceChildren();
-      if(mode==="event")return;
+      if(mode==="event" || !supported)return;
       summary.append(el("h4","","Бюджет серии"));
       if(!estimate){note(summary,planError||"Рассчитываем план…");return;}
       const n=Array.isArray(estimate.windows)?estimate.windows.length:estimate.window_count;
@@ -398,7 +400,7 @@
     }
     function plan(){
       const stamp=++planGen;clearTimeout(planTimer);estimate=null;planError="";budget();controls();
-      if(mode==="event")return;
+      if(mode==="event" || !supported)return;
       const body=payload();
       if(!body.topologies.length || !body.levels.length || !Number.isSafeInteger(body.repeats) || body.repeats<1 || body.repeats>3 ||
         !Number.isSafeInteger(body.settle_s) || body.settle_s<0 || !Number.isSafeInteger(body.cooldown_s) || body.cooldown_s<0 ||
@@ -433,38 +435,27 @@
       const time=row(form);
       numeric(time,"Макс. опоздание, мкс",deadlines.max_late_us,1,1000000,n=>{deadlines.max_late_us=n;controls();});
       numeric(time,"Разброс группы, мкс",deadlines.max_skew_us,1,1000000,n=>{deadlines.max_skew_us=n;controls();});
+      if(!supported)return;
       form.append(el("h4","","Фоновая нагрузка (live)"));
       const l=el("label","gl-toggle"),check=el("input");check.type="checkbox";check.checked=withBg;check.onchange=()=>{withBg=check.checked;draw();};
       l.append(check,el("span","","Использовать bg-01"));form.append(l);
       if(withBg){charge(form,c,draft,controls);note(form,`bg-01 → ${bg.runtime.target_name || "—"} · VID ${c.vid} / PCP ${c.pcp} · ${c.ethertype}`);}
     }
-    function choices(parent,title,options,selected,set){
-      const g=el("fieldset","gl-choices");g.append(el("legend","",title));parent.append(g);
-      for(const [key,name] of options){
-        const l=el("label","gl-choice"),i=el("input");i.type="checkbox";i.checked=selected.includes(key);
-        i.onchange=()=>{set(options.map(a=>a[0]).filter(k=>k===key?i.checked:selected.includes(k)));};
-        l.append(i,el("span","",name));g.append(l);
-      }
-    }
     function drawWindow(){
-      if(mode==="matrix"){
-        choices(form,"Топологии",[["cascade","Каскад"],["star","Звезда"]],topos,v=>{topos=v;draw();});
-        choices(form,"Уровни L2",c.levels.map(l=>[l.percent,l.percent+"% · "+fmt(l.rate_l2_kbps)+" кбит/с"]),levels,v=>{levels=v;draw();});
-      } else {
-        pick(row(form),"Уровень L2",c.levels.map(l=>[String(l.percent),l.percent+"% · "+fmt(l.rate_l2_kbps)+" кбит/с"]),String(level),v=>{level=Number(v);draw();});
+      if(!supported){
+        note(form,checks?.stationary_reason || stationaryReason,"gl-error");
+        note(form,"Доступны событийный сценарий и ручная запись на вкладке «Схема и устройства».");
+        return;
       }
+      pick(row(form),"Уровень L2",c.levels.map(l=>[String(l.percent),l.percent+"% · "+fmt(l.rate_l2_kbps)+" кбит/с"]),String(level),v=>{level=Number(v);draw();});
       const g=row(form);
-      if(mode==="matrix")numeric(g,"Парных повторов",repeat,1,3,n=>{repeat=n;plan();});
-      else numeric(g,"Измерение, с",measure,c.duration_s_min,c.duration_s_max,n=>{measure=n;plan();});
+      numeric(g,"Измерение, с",measure,c.duration_s_min,c.duration_s_max,n=>{measure=n;plan();});
       numeric(g,"Прогрев, с",settle,0,600,n=>{settle=n;plan();});
       numeric(g,"Выдержка, с",cooldown,0,600,n=>{cooldown=n;plan();});
-      note(form,`Стандарт матрицы · ${c.matrix_frame_bytes} Б без FCS${mode==="matrix"?" · окно "+c.duration_s_default+" с":""}. Профиль bg-01 используется для событийных и ручных запусков.`);
-      const chosen=mode==="matrix"?levels:[level];
-      if(chosen.includes(0))note(form,"0% · Чистый базлайн GOOSE · генератор не запускается.","gl-baseline");
-      if(chosen.length){
-        const pts=chosen.map(v=>loadSpec(c,mode,draft,v));
-        note(form,"Предлагаемый L1 · "+pts.map(p=>fmt(calculate(c,p).l1/1000,3)).join(" / ")+" Мбит/с");
-      }
+      const spec=loadSpec(c,mode,draft,level);
+      note(form,`Кадр L2 · ${spec.frame_bytes} Б без FCS · PCP ${spec.pcp}`);
+      if(level===0)note(form,"0% · Чистый базлайн GOOSE · генератор не запускается.","gl-baseline");
+      note(form,"Предлагаемый L1 · "+fmt(calculate(c,spec).l1/1000,3)+" Мбит/с");
     }
     function draw(){
       if(!alive() || !c)return;
@@ -499,16 +490,15 @@
     async function init(){
       if(loading || !alive())return;loading=true;
       try{
-        const [contract,background,scen,defaults]=await Promise.all([getContract(readContract,request),request("/background-profile"),request("/scenarios"),request("/live-plan",{mode:"matrix"})]);
+        const [contract,background,scen,defaults]=await Promise.all([getContract(readContract,request),supported?request("/background-profile"):null,request("/scenarios"),supported?request("/live-plan",{mode:"stationary"}):null]);
         if(!alive())return;
-        c=contract;bg=background;draft={...bg.profile};collection=scen.scenarios;deadlines={...scen.deadline_defaults};
-        levels=c.levels.map(l=>l.percent);level=levels[0];measure=c.duration_s_default;ready=true;
-        settle=defaults.timing.settle_s;cooldown=defaults.timing.cooldown_s;
+        c=contract;bg=background;draft={...bg?.profile};collection=scen.scenarios;deadlines={...scen.deadline_defaults};
+        level=c.levels[0].percent;measure=c.duration_s_default;ready=true;
+        settle=defaults?.timing.settle_s;cooldown=defaults?.timing.cooldown_s;
         const id=collection.some(s=>s.id===initialScenario)?initialScenario:collection[0]?.id || "";
         await Promise.all([selectScenario(id),observe()]);
       }catch(e){if(alive()){message=e.message;controls();}}finally{loading=false;}
     }
-    // Monitoring and cancellation stay available while the matrix has the other project open.
     controls();state();tick(state,ctl.signal,2200);init();
     return ()=>{ctl.abort();clearTimeout(planTimer);};
   }

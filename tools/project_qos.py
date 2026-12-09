@@ -1,6 +1,7 @@
 """Project-wide readback and transactional QoS changes for the two NPS stands."""
 from contextlib import ExitStack
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 import hmac
 import json
@@ -239,6 +240,27 @@ def get(panel):
 
 def extra_ordinal(mappings):
     return max((p["port_number"] for p in mappings), default=-1) + 1
+
+
+def read_view(panel, mode, snapshots):
+    if mode not in ("summary", "full"):
+        raise ValueError("Режим чтения QoS должен быть summary или full.")
+    project = panel.args.project
+    if not nps_project_ports(project):
+        raise LookupError("Проектный профиль доступен для звезды и каскада НПС.")
+    key = (project, "project-qos")
+    if mode == "full":
+        def observe():
+            result = get(panel)
+            return dict(result, readback_at=datetime.now(timezone.utc).isoformat())
+        return snapshots.read(key, observe, fresh=True)
+    intent = intent_for(panel)
+    readback = snapshots.peek(key)
+    if readback is not None and readback.get("intent") != intent:
+        readback = None
+    return {"project_id": project, "intent": intent, "intent_revision": sha256(canonical(intent)).hexdigest(),
+            "revision": readback.get("revision") if readback else None,
+            "readback_at": readback.get("readback_at") if readback else None, "readback": readback}
 
 
 def template_plan(panel, matrix, intent, request):

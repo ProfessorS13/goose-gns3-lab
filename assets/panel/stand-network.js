@@ -509,12 +509,16 @@
     const flags = table(root, ["Выход", "rxvlan", "txvlan", "gro", "tso", "gso", "priority-tags", "Port.qos", "OpenFlow"]);
     for (const row of rows) {
       const actual = row.status || {}, off = actual.kernel?.offload || {};
-      const values = ["rx","tx","gro","tso","gso"].map(key => typeof off[key]?.enabled === "boolean" ? (off[key].enabled ? "on" : "off") : "unknown");
+      const read=(value,expected,source) => window.GooseUI.Reading({value,expected,source,reason:"источник недоступен",
+        state:value == null ? "missing" : expected != null && value !== expected ? "drift" : "fact"});
+      const measurement=row.config?.offload_profile==="measurement";
+      const values = ["rx","tx","gro","tso","gso"].map(key => read(typeof off[key]?.enabled === "boolean" ?
+        (off[key].enabled ? "on" : "off") : null,measurement?"off":null,"ethtool -k · "+row.port));
       const flows = actual.openflow_rules, flow = actual.openflow_normal ? "actions=NORMAL" : "unknown / drift";
       const rule = el("span", "", flow);
       rule.title = Array.isArray(flows) ? flows.join("\n") : String(flows ?? "");
-      flags.append(gridRow(el("tr"), [portCell(row), ...values, actual.effective?.ovs_priority_tags?.value ?? "unknown",
-        actual.ovs_qos == null ? "unknown" : JSON.stringify(actual.ovs_qos), rule]));
+      flags.append(gridRow(el("tr"), [portCell(row), ...values, read(actual.effective?.ovs_priority_tags?.value,measurement?"always":null,"OVSDB · Port.other_config"),
+        read(actual.ovs_qos == null ? null : JSON.stringify(actual.ovs_qos),measurement?"[]":null,"OVSDB · Port.qos"), rule]));
     }
     root.append(el("h4", "", "Загрузка выхода на L1"));
     const loadTable = table(root, ["Выход", "100 мс", "1 с", "С начала опроса"]);

@@ -1,0 +1,41 @@
+/* Shared controls and evidence states across the GOOSE workspace. Native GNS3 controls are outside this scope. */
+:root {
+  --gu-ink:#193548; --gu-soft:#486373; --gu-border:#b9cdd5; --gu-surface:#fff; --gu-canvas:#f3f7f8;
+  --gu-accent:#146a60; --gu-focus:#2377aa; --gu-warn:#755407; --gu-warn-bg:#fff3cb; --gu-radius:6px;
+  --gu-font:"Segoe UI",sans-serif; --gu-mono:Consolas,"Liberation Mono",monospace;
+}
+:is(.gp-project-workspace,.gp-panel,.gp-app-catalog,.gs-dialog,.gu-confirm) {color-scheme:light;font-family:var(--gu-font);color:var(--gu-ink)}
+:is(.gp-workspace-page,.gp-panel,.gp-app-catalog,.gs-dialog,.gu-confirm) :is(select,textarea,input:not([type=checkbox],[type=radio],[type=range],[type=color])) {
+  color-scheme:light; accent-color:var(--gu-accent);color:var(--gu-ink);background-color:var(--gu-surface);
+  border:1px solid var(--gu-border);border-radius:var(--gu-radius);font:inherit;padding:5px 8px;max-width:100%;
+}
+:is(.gp-workspace-page,.gp-panel,.gp-app-catalog,.gs-dialog,.gu-confirm) :is(select,textarea,input,button,a):focus-visible {
+  outline:2px solid var(--gu-focus);outline-offset:2px;
+}
+:is(.gp-workspace-page,.gp-panel,.gp-app-catalog,.gs-dialog,.gu-confirm) button:not([class]),.gu-confirm button,.gp-app-catalog button {
+  appearance:none;font:600 13px/1.35 var(--gu-font);color:var(--gu-ink);background:var(--gu-surface);
+  border:1px solid var(--gu-border);border-radius:var(--gu-radius);padding:6px 12px;cursor:pointer;
+}
+:is(.gp-workspace-page,.gp-app-catalog,.gs-dialog,.gu-confirm) button:disabled {opacity:.55;cursor:default}
+.gu-confirm {max-width:min(460px,90vw);border:1px solid var(--gu-border);border-radius:10px;padding:20px;box-shadow:0 12px 40px #19354830}
+.gu-confirm::backdrop {background:#13293561}
+.gu-confirm h2 {margin-top:0;font:650 18px var(--gu-font)}
+.gu-confirm footer {display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.gu-confirm button.gu-primary {background:var(--gu-accent);color:white}
+.gu-badge {display:inline-flex;align-items:center;border:1px solid var(--gu-border);border-radius:12px;padding:2px 8px;white-space:nowrap;font-size:12px}
+.gu-badge[data-state=fact] {color:var(--gu-accent);background:#eff8f5}
+.gu-badge[data-state=drift],.gu-row[data-state=drift] .gu-value {color:var(--gu-warn);background:var(--gu-warn-bg)}
+.gu-row {display:grid;grid-template-columns:minmax(8em,1fr) minmax(7em,auto) minmax(2em,auto);align-items:baseline;gap:8px;padding:3px 0}
+.gu-source,.gu-row[data-state=missing] .gu-value,.gu-badge[data-state=missing] {color:var(--gu-soft)}
+.gu-row[data-state=fact] .gu-value,.gu-badge[data-state=fact] {font-family:var(--gu-mono)}
+.gu-phases {display:flex;flex-wrap:wrap;list-style:none;padding:0;gap:3px}
+.gu-phase {flex:1 1 5em;background:var(--gu-canvas);border-top:3px solid var(--gu-border);padding:6px 8px}
+.gu-phase[data-phase=measure_s] {border-color:var(--gu-accent)}
+.gu-phase strong {display:block;font:600 13px var(--gu-mono)}
+.gu-table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.gu-table :is(td,th) {padding:5px 8px;border-bottom:1px solid var(--gu-border);text-align:left}
+.gp-chart-limit {stroke:var(--gu-warn);stroke-width:1;stroke-dasharray:4 3}
+.gp-chart-limit-label {fill:var(--gu-warn);font:11px var(--gu-font)}
+.gu-value[data-state=fact] {font-family:var(--gu-mono)}
+.gu-value[data-state=missing] {color:var(--gu-soft)}
+.gu-value[data-state=drift] {color:var(--gu-warn);background:var(--gu-warn-bg)}

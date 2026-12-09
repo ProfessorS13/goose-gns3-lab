@@ -45,6 +45,14 @@
   let inspector;
   let nodeDock;
   let workspace;
+  let visibleReads = new AbortController();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      visibleReads.abort();
+      if (workspace) workspace.lock = undefined;
+      metricRequests.clear();
+    } else visibleReads = new AbortController();
+  });
   let panelNotice;
   let configuredNodes = [];
 
@@ -455,6 +463,7 @@
     const parts = [];
     if (egressUsage(reading) == null) parts.push(reasons[reading?.status] || "Нет измерения загрузки выхода");
     if (Number.isFinite(reading?.tx_bps)) parts.push(`TX ${formatTraffic(reading.tx_bps / 1000)} кбит/с`);
+    if (Number.isFinite(reading?.avg_frame_bytes)) parts.push(`средний кадр ${formatTraffic(reading.avg_frame_bytes)} Б`);
     if (Number.isFinite(reading?.rx_bps)) parts.push(`RX ${formatTraffic(reading.rx_bps / 1000)} кбит/с`);
     if (reading?.limit_bps > 0) parts.push(`лимит ${formatTraffic(reading.limit_bps / 1000)} кбит/с`);
     return parts.join(" · ");
@@ -829,14 +838,16 @@
         metricRequests.clear();
       }
       if (!map || document.hidden) return;
-      if (workspace && !["topology", "metrics"].includes(workspace.page)) return;
+      if (!workspace) mountWorkspace(project[1], map);
+      if (workspace.page !== "topology") return;
       if (nodeDock?.paused()) return;
       let data, lockKnown = false;
       try {
         const isCurrent = () => map.isConnected && ovsProject()?.[1] === project[1] &&
           (!workspace || ["topology","metrics"].includes(workspace.page));
         const request = path => call(endpoint + "/panel/" + project[1] + path, undefined, AbortSignal.timeout(8000));
-        const lock = await request("/console-lock");
+        const lock = workspace.lock;
+        if (!lock) return;
         lockKnown = lock.status_known === true;
         if (!isCurrent()) return;
         if (lock.status_known !== true || lock.blocked !== false) {
@@ -1041,7 +1052,14 @@
         chart.append(svgElement("circle", {cx, cy, r: 2.4, class: "gp-delivery-point"}));
       }
     }
-    for (const direction of discrete ? [] : metric === "egress_utilization_pct" ? [1] : [0, 1]) {
+    if (metric === "egress_utilization_pct") {
+      for (const limit of [95, 100]) {
+        const y = bottom - (bottom - top) * limit / scale;
+        chart.append(svgElement("line", {x1:left,x2:right,y1:y,y2:y,class:"gp-chart-limit","data-limit":limit}));
+        label(right - 3, y - 2, limit + "%", "end");
+      }
+    }
+    for (const direction of discrete ? [] : [0, 1]) {
       let drawing = false;
       let path = "";
       for (const point of plotPoints(data.samples, sample => sample[metric]?.[direction], xAt, false)) {
@@ -1097,7 +1115,7 @@
       const display = point[metric].map(value => formatMetric(metric, value));
       const time = chartTime.format(axes.dateAt(point.at));
       tooltip.textContent = discrete ? `${time} · ${display[0]}`
-        : metric === "egress_utilization_pct" ? `${time} · OVS → устройство · ${display[1]} % · ${egressDescription(point.egress)}`
+        : metric === "egress_utilization_pct" ? `${time} · L1 ${display[0]} % · L2 ${display[1]} % · ${egressDescription(point.egress)}`
         : `${time} · ↑ ${display[0]} · ↓ ${display[1]}`;
       tooltip.hidden = false;
       tooltip.style.left = Math.max(0, Math.min(surface.clientWidth - tooltip.offsetWidth, position + 10)) + "px";
@@ -1116,7 +1134,7 @@
 
   const trafficMetrics = [
     ["speed", "Скорость · кбит/с"], ["packets", "Пакеты · пак/с"], ["drops", "Локальные дропы TAP · за интервал"],
-    ["egress_utilization_pct", "Загрузка выхода OVS · % от лимита"],
+    ["egress_utilization_pct", "Загрузка выхода OVS · L1 / L2, %"],
   ];
 
   function trafficTableView() {
@@ -1290,7 +1308,7 @@
     const body = element("div", "gp-body");
     const picker = element("select");
     const label = element("label", "gp-field");
-    label.append(element("span", "", "Линия к OVS"), picker);
+    label.append(element("span", "", "Выходной порт OVS"), picker);
     const status = element("p", "gp-muted");
     const view = trafficTableView();
     const delivery = deliveryTableView();
@@ -1620,7 +1638,9 @@
       deliveryInfo.textContent = pair ? deliveryStatus(latestWindow) :
         "Для линии нет настроенных пар издатель → подписчик.";
       legend.hidden = showDelivery && graph.metric !== "all";
-      legend.firstElementChild.hidden = graph.metric === "egress_utilization_pct";
+      const utilization = graph.metric === "egress_utilization_pct";
+      legend.firstElementChild.textContent = utilization ? "L1 · на проводе" : "Устройство → OVS";
+      legend.lastElementChild.textContent = utilization ? "L2 · байты кадра" : "OVS → устройство";
       for (const [metric, {chart, values, section, surface, tooltip}] of charts) {
         const definition = deliveryMetrics.find(([key]) => key === metric);
         if (definition) {
@@ -1636,10 +1656,11 @@
         section.hidden = graph.metric !== "all" && graph.metric !== metric;
         if (section.hidden) continue;
         if (metric === "egress_utilization_pct") {
-          const series = samples.map(point => ({at: point.at, egress: point.egress, [metric]: [null, egressUsage(point.egress)]}));
+          const series = samples.map(point => ({at: point.at, egress: point.egress, [metric]: globalThis.GooseUI.utilizationSeries(point.egress)}));
           render({...data, samples: series}, false);
-          const usage = egressUsage(sample?.egress);
-          values.textContent = [usage == null ? "—" : `${formatTraffic(usage)} %`, egressDescription(sample?.egress)].join(" · ");
+          const [l1,l2] = globalThis.GooseUI.utilizationSeries(sample?.egress);
+          const percent = v => v == null ? "—" : formatTraffic(v) + " %";
+          values.textContent = ["L1 " + percent(l1), "L2 " + percent(l2), egressDescription(sample?.egress)].join(" · ");
         } else {
           render(data, false);
           values.textContent = `↑ ${formatTraffic(sample?.[metric]?.[0])}  ↓ ${formatTraffic(sample?.[metric]?.[1])}`;
@@ -1682,7 +1703,7 @@
     };
     async function update() {
       clearTimeout(card.timer);
-      if (!host && workspace && workspace.page !== "topology") {
+      if (document.visibilityState !== "visible" || (!host && workspace && workspace.page !== "topology")) {
         card.timer = setTimeout(update, 2000);
         return;
       }
@@ -1736,7 +1757,7 @@
     const charts = element("div", "gp-metrics-grid gp-metrics-page");
     const active = new Set();
     const key = "goose-lab-metrics:" + project;
-    const defaults = {link: null, metric: "speed", pair: null};
+    const defaults = {link: null, metric: "egress_utilization_pct", pair: null};
     if (!metricLayouts.has(project)) {
       let saved;
       try {
@@ -1881,31 +1902,16 @@
     status.setAttribute("role", "status");
     status.hidden = true;
     const native = [...document.body.children].find(item => item.contains(map));
-    workspace = {project, root, nav, content, native, nativeInert: native?.inert ?? false};
+    workspace = {project, root, nav, content, status, native, nativeInert: native?.inert ?? false};
     header.append(brand, nav, status);
     root.append(header, content);
     document.body.append(root);
     renderWorkspace();
-    async function refreshRunStatus() {
-      try {
-        if (document.hidden) return;
-        const {run} = await call(endpoint + "/panel/" + project + "/scenario-runs", undefined, AbortSignal.timeout(4000));
-        if (!root.isConnected) return;
-        const text = runActive(run) ? runPhase(run) + " · " + run.scenario : "";
-        if (status.textContent !== text) status.textContent = text;
-        status.hidden = !text;
-      } catch {
-        // Keep the last observed phase until the next response.
-      } finally {
-        if (root.isConnected) workspace.runTimer = setTimeout(refreshRunStatus, 2200);
-      }
-    }
-    refreshRunStatus();
   }
 
   function disposeWorkspace() {
     workspace.cleanup?.();
-    clearTimeout(workspace.runTimer);
+    workspace.scope?.abort();
     if (workspace.native) workspace.native.inert = workspace.nativeInert;
     workspace.root.remove();
     document.body.classList.remove("gp-workspace-active", "gp-workspace-map");
@@ -1914,6 +1920,11 @@
 
   function renderWorkspace() {
     const {project, nav, content, native, nativeInert} = workspace;
+    workspace.scope?.abort();
+    workspace.scope = new AbortController();
+    workspace.lock = undefined;
+    workspace.status.hidden = true;
+    metricRequests.clear();
     workspace.cleanup?.();
     workspace.cleanup = workspace.canLeave = workspace.stand = undefined;
     const params = new URLSearchParams(location.search);
@@ -1939,6 +1950,25 @@
     content.replaceChildren();
     content.hidden = topology;
     content.scrollTop = 0;
+    if (topology) {
+      const current = workspace;
+      window.GooseUI.visiblePoll({
+        signal:current.scope.signal,
+        read:async signal => {
+          const scoped = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
+          const base = endpoint + "/panel/" + project;
+          const [lock, activity] = await Promise.all(["/console-lock","/scenario-runs"].map(path => call(base + path, undefined, scoped)));
+          return {lock, run:activity.run};
+        },
+        active:({lock,run}) => lock.blocked || runActive(run),
+        update:({lock,run}) => {
+          current.lock = lock;
+          current.status.textContent = runActive(run) ? runPhase(run) + " · " + run.scenario : "";
+          current.status.hidden = !runActive(run);
+        },
+        onError:error => { current.lock = {status_known:false,blocked:true,reason:error.message}; },
+      });
+    }
     if (!topology) closeInspector();
     if (page === "stand") {
       const stand = window.GooseStand.mount(content, {project, objectId:params.get("labObject"),port:params.get("labPort"),
@@ -1949,7 +1979,7 @@
     }
     if (page === "tests") {
       if (params.get("labMode") === "manual") openManualRecording(project, content);
-      else if (!legacyEditor && params.get("labMode") !== "edit" && window.GooseLive.projects[project]) {
+      else if (!legacyEditor && params.get("labMode") !== "edit") {
         const controller = new AbortController();
         const request = (path, body) => call(endpoint+"/panel/"+project+path,body,
           AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]));
@@ -2096,6 +2126,7 @@
     async function poll() {
       const request = generation;
       try {
+        if (document.visibilityState !== "visible") return;
         const state = await call(url, undefined, AbortSignal.timeout(5000));
         if (!busy && request === generation) {
           if (state.run?.id !== run?.id) finishing = false;
@@ -2111,7 +2142,7 @@
       finally {
         if (screen.isConnected) {
           paint();
-          timer = setTimeout(poll, 1000);
+          timer = setTimeout(poll, runActive(run) ? 2000 : 30000);
         }
       }
     }
@@ -2379,7 +2410,12 @@
     const activeRun = () => runActive(run);
     const play = button(runBar, "Проиграть", () => perform(async () => {
       if (!trafficRate.reportValidity() || (trafficRate.valueAsNumber && !trafficSize.reportValidity()) || !validLimits()) return;
-      if (!window.confirm("Прогон перезапустит узлы этого проекта и остановит их после завершения. Начать?")) return;
+      const lock = await call(endpoint + "/panel/" + project + "/console-lock",undefined,AbortSignal.timeout(4000));
+      const accepted = await new Promise(resolve => window.GooseUI.ConfirmDialog({
+        title:"Запустить сценарий?",message:"Узлы этого проекта перезапустятся и остановятся после завершения прогона.",
+        lock,onConfirm:()=>resolve(true),onCancel:()=>resolve(false),
+      }));
+      if (!accepted || !screen.isConnected) return;
       const payload = experimentPayload();
       if (testing) payload.preparation_revision = preparation.revision;
       try {
@@ -2429,6 +2465,7 @@
     }
     async function watchRun() {
       try {
+        if (document.visibilityState !== "visible") return;
         const state = await call(runsUrl, undefined, AbortSignal.timeout(5000));
         if (run?.id !== state.run?.id) stopRequested = false;
         run = state.run;
@@ -2436,7 +2473,7 @@
       } catch {
         if (activeRun()) runStatus.textContent = "Ожидаем состояние прогона…";
       } finally {
-        if (screen.isConnected) polling = setTimeout(watchRun, 1200);
+        if (screen.isConnected) polling = setTimeout(watchRun, activeRun() ? 2000 : 30000);
       }
     }
     if (testing) {
@@ -4446,6 +4483,13 @@
   }
 
   async function call(url, data, signal) {
+    if (data === undefined) {
+      if (document.visibilityState === "hidden") throw new DOMException("Вкладка скрыта", "AbortError");
+      signal = signal ? AbortSignal.any([signal,visibleReads.signal]) : visibleReads.signal;
+    }
+    if (workspace?.scope) {
+      signal = signal ? AbortSignal.any([signal, workspace.scope.signal]) : workspace.scope.signal;
+    }
     const options = {signal};
     if (data !== undefined) Object.assign(options, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
@@ -4528,7 +4572,7 @@
       dock.setAttribute("aria-label","Осмотр узла");
       document.body.append(dock);
       nodeDock = {...window.GooseStand.dock(dock,project,id,(path,data,signal) => call(endpoint+path,data,signal),
-        enter,closeInspector), panel:dock, id};
+        enter,closeInspector,()=>workspace?.lock), panel:dock, id};
       return;
     }
     if (nodeDock || kernelDock) closeInspector();

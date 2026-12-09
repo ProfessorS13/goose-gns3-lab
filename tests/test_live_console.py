@@ -101,6 +101,22 @@ class LiveTests(unittest.TestCase):
         with patch("matrix_runtime.preflight",return_value=observed),patch.object(stand_console,"shared_lease",side_effect=AssertionError),patch.object(source,"run_guard",side_effect=AssertionError):
             self.assertFalse(request(path+"/live-preflight")["ready"])
 
+    def test_live_preflight_returns_unmatched_container_mac(self):
+        from test_matrix_runner import audit_with_changed_eth0
+
+        observed = audit_with_changed_eth0("kc-01", "02:00:00:00:00:37", "cascade")
+        request = self.server()
+        with patch("matrix_runtime.preflight", return_value=observed), patch.object(source, "runtime", return_value={}), \
+                patch.object(stand_console, "shared_lease", side_effect=AssertionError), \
+                patch.object(source, "run_guard", side_effect=AssertionError):
+            report = request("/panel/" + bg.CASCADE + "/live-preflight")
+        self.assertFalse(report["ready"])
+        self.assertEqual((report["macs_verified"], report["macs_total"]), (4, 5))
+        kc = report["mac_audit"]["kc-01"]
+        self.assertNotEqual(kc["registry_mac"], kc["live_mac"])
+        self.assertEqual(kc["mac_filter_source"], "container_netns")
+        self.assertTrue(any("kc-01" in issue for issue in report["issues"]))
+
     def test_runtime_qdisc_is_observed(self):
         project=bg.CASCADE
         for kind,rate,cmd in (("fq_codel",None,"/bin/sleep infinity"),("tbf",16875000,"/usr/local/bin/goose-bg-source live cascade 30000 1500 0 30")):

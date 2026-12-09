@@ -15,8 +15,19 @@ from scenario_traffic import TARGETS
 import stand_console
 
 
+STATIONARY_UNSUPPORTED = (
+    "Стационарный исполнитель и закреплённый ELF c05a041c… поддерживают только профили star и cascade."
+)
+
+
+def require_stationary_project(project):
+    if project not in TARGETS:
+        raise ValueError(STATIONARY_UNSUPPORTED)
+
+
 def plan(panel, body):
     from matrix_runner import plan_series
+    require_stationary_project(panel.args.project)
     mode = body.get("mode")
     if mode not in ("matrix", "stationary"):
         raise ValueError("Выберите стационарное окно или матрицу.")
@@ -112,6 +123,15 @@ class Jobs:
 
     def preflight(self, panel):
         from matrix_runtime import preflight
+        if panel.args.project not in TARGETS:
+            state = self.lock_state(panel)
+            project = panel.controller("", "GET", None)
+            nodes = panel.controller("nodes", "GET", None) if project.get("status") == "opened" else []
+            devices = [n for n in nodes if n.get("node_type") == "docker" and n.get("status") == "started"]
+            return {"topology": "generic", "ready": False, "stationary_supported": False,
+                    "stationary_reason": STATIONARY_UNSUPPORTED, "issues": [STATIONARY_UNSUPPORTED],
+                    "event_ready": bool(devices) and not state["blocked"], "lock": state,
+                    "project_open": project.get("status") == "opened", "running_devices": len(devices)}
         alias = TARGETS[panel.args.project][0]
         observed = preflight(alias)
         state = self.lock_state(panel)
@@ -119,7 +139,7 @@ class Jobs:
         issues = [r["detail"] for r in observed.get("checks", ()) if not r["ok"]]
         if state["reason"]:
             issues.append(state["reason"])
-        return dict(observed, ready=bool(observed["passed"] and not state["blocked"]), lock=state, background=source,
+        return dict(observed, stationary_supported=True, ready=bool(observed["passed"] and not state["blocked"]), lock=state, background=source,
                     ports_total=observed.get("ports_expected"), subscriptions_total=6,
                     confrev_ok=observed.get("confrev_mismatches")==0, issues=issues)
 
@@ -134,6 +154,7 @@ class Jobs:
         return {"active":active, "last":recent[0] if recent else None, "recent":recent, "lock":self.lock_state(panel)}
 
     def start(self, panel, body):
+        require_stationary_project(panel.args.project)
         mode = body.get("mode")
         if mode == "trial":
             if set(body) != {"mode"}:

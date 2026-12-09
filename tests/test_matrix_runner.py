@@ -426,7 +426,7 @@ class PairedMatrix(unittest.TestCase):
             self.assertEqual(row["timeline"][0]["sqNum"], 10)
             self.assertEqual(row["confrev_mismatches"], int(key.endswith("commands")))
 
-    def acquire_passive_fixture(self, *, changed_source=None):
+    def acquire_passive_fixture(self, *, changed_source=None, clock_samples=None):
         project = DESCRIPTORS["star"][0]
         macs = {name: f"02:42:00:00:00:{i:02x}" for i, name in enumerate((*runtime.DEVICE_NAMES, "bg-01"), 1)}
         macs["uso-01"] = window.TARGETS[project][2]
@@ -473,7 +473,8 @@ class PairedMatrix(unittest.TestCase):
                 return "00000000-0000-4000-8000-000000000001"
             return orig_read_text(path, *args, **kw)
 
-        times = [dict(mono_ns=x, wall_ns=x, span_ns=42) for x in (START - NS, END + 2 * NS)]
+        times = clock_samples if clock_samples is not None else [
+            dict(mono_ns=x, wall_ns=x, span_ns=42) for x in (START - NS, END + 2 * NS)]
         phases = []
         with (
             patch.object(window, "protected", side_effect=AssertionError("OVS write")),
@@ -508,6 +509,37 @@ class PairedMatrix(unittest.TestCase):
         self.assertTrue(all(row["matched"] == 4 and row["lost"] == 0 for row in pairs.values()))
         self.assertEqual(result["metadata"]["canary_frames"], 8)
         self.assertEqual(result["metadata"]["canary_source_macs"], ["02:42:00:00:00:01"])
+
+    def test_best_of_k_recovers_from_one_pause_and_records_clock_evidence(self):
+        begin, end = START - NS, END + 2 * NS
+        samples = [dict(mono_ns=t, wall_ns=t, span_ns=span)
+                   for t, span in [(begin - 1, 173_662), (begin, 25_000), (end, 42)]]
+        run = self.acquire_passive_fixture(clock_samples=samples)
+        clock = run["goose_transport"]["clock"]
+        self.assertTrue(clock["suitable_for_latency"])
+        self.assertEqual([b["span_ns"] for b in clock["offset_brackets"]], [25_000, 42])
+        self.assertTrue(all(set(b) == {"mono_ns", "realtime_ns", "span_ns"} for b in clock["offset_brackets"]))
+        evidence = json.loads((self.folder / "clocks.json").read_bytes())
+        self.assertEqual([(b["retries"], b["raw_max_bracket_ns"]) for b in evidence["offset_brackets"]],
+                         [(1, 173_662), (0, 42)])
+
+    def test_best_of_k_chooses_minimum_after_five_slow_pairs(self):
+        spans = [170_000, 42_000, 32_000, 41_999, 55_000]
+        pairs = [dict(span_ns=span, mono_ns=i, wall_ns=i+100) for i, span in enumerate(spans)]
+        with patch.object(window, "clock_pair", side_effect=pairs) as raw:
+            sample = window.sample_clock()
+        self.assertEqual(raw.call_count, 5)
+        self.assertEqual(sample, dict(pairs[2], retries=4, raw_max_bracket_ns=170_000))
+
+    def test_clock_admission_accepts_equality_and_rejects_one_nanosecond_over(self):
+        begin, end = START - NS, END + 2 * NS
+        for span, offset, expected in [(100_000, 1_000_000, True), (100_001, 0, False),
+                                       (42, 1_000_001, False)]:
+            with self.subTest(span=span, offset_range=offset):
+                attempts = [dict(mono_ns=begin, wall_ns=begin, span_ns=span)] * (5 if span > 25_000 else 1)
+                attempts.append(dict(mono_ns=end, wall_ns=end+offset, span_ns=42))
+                run = self.acquire_passive_fixture(clock_samples=attempts)
+                self.assertEqual(run["goose_transport"]["clock"]["suitable_for_latency"], expected)
 
     def test_canary_explains_empty_filtered_tx_without_admitting_the_window(self):
         changed = "76:c2:d2:15:7e:36"

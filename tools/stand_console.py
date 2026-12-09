@@ -1,4 +1,5 @@
 """Read-only engineering console inventory, traffic counters and measurement lease."""
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -26,6 +27,56 @@ class ConsoleLocked(ValueError):
     pass
 
 
+class SnapshotCache:
+    """Share heavy read-only observations. Kernel work always runs outside the cache lock."""
+    def __init__(self, ttl=1.5, clock=time.monotonic):
+        self.ttl = ttl
+        self.clock = clock
+        self.lock = Lock()
+        self.latest = {}
+        self.pending = {}
+
+    def peek(self, key):
+        with self.lock:
+            entry = self.latest.get(key)
+            return entry[1] if entry else None
+
+    def forget_project(self, project):
+        with self.lock:
+            for entries in (self.latest, self.pending):
+                for key in list(entries):
+                    if key[0] == project:
+                        del entries[key]
+
+    def read(self, key, read, *, fresh=False):
+        with self.lock:
+            previous = self.latest.get(key)
+            if not fresh and previous and self.clock() - previous[0] < self.ttl:
+                return previous[1]
+            future = self.pending.get(key)
+            if future is None:
+                future = self.pending[key] = Future()
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            return previous[1] if previous and not fresh else future.result()
+        try:
+            value = read()
+            with self.lock:
+                if self.pending.get(key) is future:
+                    self.latest[key] = self.clock(), value
+            future.set_result(value)
+            return value
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                if self.pending.get(key) is future:
+                    del self.pending[key]
+
+
 def exclusive_owner(path, proc_locks):
     """Observe the flock without temporarily acquiring a lease against a starting run."""
     record = path.stat(follow_symlinks=False)
@@ -37,7 +88,7 @@ def exclusive_owner(path, proc_locks):
             continue
         major, minor, inode = fields[5].split(":")
         if (os.makedev(int(major, 16), int(minor, 16)), int(inode)) == (record.st_dev, record.st_ino):
-            return True
+            return int(fields[4])
     return False
 
 
@@ -55,8 +106,11 @@ def lock_status(panel, terminal):
     reason = ("Активен сценарий испытаний." if scenario else
               "Активна измерительная блокировка или переключение проекта." if owner else
               "Состояние измерительной блокировки неизвестно." if not known else "")
-    return {"blocked": bool(reason), "reason": reason, "scenario_active": scenario, "measurement_active": owner,
-            "status_known": known}
+    owner_id = run.get("id") if scenario else (owner or None)
+    generation = sha256(json.dumps([known, owner, owner_id, scenario]).encode()).hexdigest()[:16]
+    return {"blocked": bool(reason), "reason": reason, "scenario_active": scenario,
+            "measurement_active": bool(owner) if known else None, "owner": owner_id,
+            "generation": generation, "status_known": known}
 
 
 @contextmanager
@@ -194,16 +248,24 @@ def remember_ports(panel, ports, nodes, bridges):
     return revision
 
 
-def inventory(panel, terminal):
+def inventory(panel, terminal, snapshots=None):
     project = panel.args.project
     nodes = panel.request("nodes")
     peers = {row["node_id"]: row for row in nodes}
     bridges = panel.scenario_bridges(nodes)
     node_bridges = {node: bridge for bridge, node in bridges.items()}
     switches = panel.switch_nodes()
-    ports, links = port_topology(panel,nodes,bridges)
     registered = read_devices(panel.args.state, project)
     locked = lock_status(panel, terminal)["blocked"]
+    background = peers.get(bg.node_id(project)) if project in TARGETS else None
+    def load(kind, read):
+        return snapshots.read((project, kind), read) if snapshots is not None and not locked else read()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        topology = pool.submit(load, "port-topology", lambda: port_topology(panel, nodes, bridges))
+        detail = None
+        if background is not None:
+            detail = load("background-detail", lambda: background_detail(project, background, peers, locked))
+        ports, links = topology.result()
     result = []
     for row in nodes:
         item = row["node_id"]
@@ -218,7 +280,7 @@ def inventory(panel, terminal):
             data["mac"] = props.get("mac_address") or next(
                 (p.get("mac_address") for p in row.get("ports", []) if p.get("adapter_number") == 0), None)
             if project in TARGETS and item == bg.node_id(project):
-                data.update(kind="background", background=background_detail(project, row, peers, locked))
+                data.update(kind="background", background=detail)
             else:
                 try:
                     cfg = panel.device_config(row["name"], item, registered=registered)

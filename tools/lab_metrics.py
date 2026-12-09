@@ -178,7 +178,8 @@ class TapHistory:
                 self.previous = None
             self.latest = None
             return
-        egress = {"status": "unavailable", "limit_bps": limit_bps, "tx_bps": None, "utilization_pct": None}
+        egress = {"status": "unavailable", "limit_bps": limit_bps, "tx_bps": None, "tx_l2_bps": None,
+                  "avg_frame_bytes": None, "utilization_pct": None}
         point = {"at": now, "egress": egress}
         if self.previous:
             before, previous_interface, previous_stats, previous_limit = self.previous
@@ -196,7 +197,12 @@ class TapHistory:
                                      else delta)
                     point[metric] = rates
                 if point["speed"][1] is not None:
-                    egress["tx_bps"] = point["speed"][1] * 1000
+                    egress["tx_l2_bps"] = point["speed"][1] * 1000
+                packet_rate = point["packets"][1]
+                if egress["tx_l2_bps"] is not None and packet_rate is not None:
+                    egress["tx_bps"] = egress["tx_l2_bps"] + 24 * 8 * packet_rate
+                    if packet_rate > 0:
+                        egress["avg_frame_bytes"] = egress["tx_l2_bps"] / (8 * packet_rate)
                     if limit_bps is not None and limit_bps > 0 and limit_bps == previous_limit:
                         egress.update(status="available", utilization_pct=100 * egress["tx_bps"] / limit_bps)
         self.previous = (now, interface, stats, limit_bps)
@@ -237,7 +243,9 @@ class PortLoadWindow:
             elapsed = end - start[0]
             size, count = octets - start[2], packets - start[3]
             return {"interval_ns": elapsed, "tx_bytes": size, "tx_packets": count,
-                    "bps": (size + 24 * count) * 8_000_000_000 / elapsed}
+                    "bps": (size + 24 * count) * 8_000_000_000 / elapsed,
+                    "tx_l2_bps": size * 8_000_000_000 / elapsed,
+                    "avg_frame_bytes": size / count if count else None}
 
         result = {"mean": interval(self.first), "sampled_ns": end}
         for key, width in (("100ms", self.period_ns), ("1s", 10*self.period_ns)):

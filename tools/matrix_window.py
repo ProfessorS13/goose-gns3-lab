@@ -28,6 +28,17 @@ from scenario_traffic import TARGETS, fixture_sender
 from measurement_qos import read_matrix
 
 
+def sample_clock():
+    attempts = []
+    for _ in range(5):
+        pair = clock_pair()
+        attempts.append(pair)
+        if pair["span_ns"] <= 25_000:
+            break
+    best = min(attempts, key=lambda a: a["span_ns"])
+    return dict(best, retries=len(attempts) - 1, raw_max_bracket_ns=max(a["span_ns"] for a in attempts))
+
+
 def wait_until(target_ns, cancelled):
     if cancelled.wait(max(0, (target_ns - time.monotonic_ns()) / 1e9)):
         raise InterruptedError("Measurement cancelled")
@@ -526,7 +537,7 @@ class Telemetry:
             # Sample in the middle of each bin, then drain the last half-second of reject events.
             for i in range(seconds + 1):
                 wait_until(min(end, start + i * 10**9 + 500_000_000), cancelled)
-                self.clocks.append(clock_pair())
+                self.clocks.append(sample_clock())
                 for n, r in zip(self.cids, pool.map(self.read, self.cids)):
                     for sid in STREAMS:
                         pair = self.series[f"{n}/{sid}"]
@@ -584,7 +595,7 @@ def acquire(win, timing, folder, ready, cancelled, notify):
             )
         before = queue_snapshot(roles)
         write_json(folder / "queues-before.json", before)
-        times.append(clock_pair())
+        times.append(sample_clock())
         notify("measure")
         ctx = (
             source_window(win, seconds, folder, ready, cancelled)
@@ -603,7 +614,7 @@ def acquire(win, timing, folder, ready, cancelled, notify):
         last_fdb = fdb_state(roles, ready["macs"]["uso-01"])
         write_json(folder / "queues-after.json", after)
         write_json(folder / "fdb-after.json", last_fdb)
-        times.append(clock_pair())
+        times.append(sample_clock())
     clock_path = folder / "clocks.json"
     offsets = [a["wall_ns"] - a["mono_ns"] for a in times]
     clock = dict(
@@ -617,7 +628,10 @@ def acquire(win, timing, folder, ready, cancelled, notify):
         suitable_for_latency=max(offsets) - min(offsets) <= 1_000_000
         and max(t["span_ns"] for t in times) <= 100_000,
     )
-    write_json(clock_path, clock)
+    # Keep the v1.0 run brackets unchanged; the hashed evidence holds acquisition diagnostics.
+    brackets = [dict(bracket, retries=a["retries"], raw_max_bracket_ns=a["raw_max_bracket_ns"])
+                for bracket, a in zip(clock["offset_brackets"], times)]
+    write_json(clock_path, dict(clock, offset_brackets=brackets))
     clock["evidence"] = evidence(clock_path, folder)
     left, right = times[0], times[-1]
     epoch_start = wall_time(start, left, right)

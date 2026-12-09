@@ -165,6 +165,8 @@ def preflight(topology, *, guarded=False):
         opened_projects=[],
         ports_expected=len(roles),
         ports_verified=0,
+        macs_verified=0,
+        macs_total=len(DEVICE_NAMES) + 1,
         offload_off=0,
         subscriptions_active=0,
         confrev_mismatches=None,
@@ -219,6 +221,7 @@ def preflight(topology, *, guarded=False):
             nodes={n: r["node_id"] for n, r in registry.items()},
             containers=cids,
             mac_audit=audit,
+            macs_verified=len(audit) - len(problems),
             macs={name: row["live_mac"] or row["registry_mac"] for name, row in audit.items()},
         )
         if not check("eth0-macs", not problems, problems or "all five live addresses match the registry"):

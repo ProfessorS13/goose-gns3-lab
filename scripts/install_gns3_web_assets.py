@@ -7,8 +7,8 @@ import re
 import tempfile
 
 STAND_COMPONENTS = {
-    ".js": ("live", "stand-topology", "stand-network", "stand-objects", "stand-map", "stand"),
-    ".css": ("live", "stand-network", "stand-objects", "stand"),
+    ".js": ("components", "live", "stand-topology", "stand-network", "stand-objects", "stand-map", "stand"),
+    ".css": ("components", "live", "stand-network", "stand-objects", "stand"),
 }
 
 

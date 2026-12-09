@@ -11,6 +11,7 @@ import pwd
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,7 @@ SOURCE = Path(__file__).resolve().parents[1]
 INSTALL = Path("/opt/gns3-lab-panel")
 STATE = Path("/var/lib/gns3-lab-panel")
 UNITS = Path("/etc/systemd/system")
+TAP_MAC_RULE = Path("/etc/systemd/network/10-gns3-tap-mac.link")
 POSITIONS = {"uso-01": (-380, -150), "uso-02": (-380, 150), "kc-01": (380, 0)}
 
 
@@ -32,6 +34,22 @@ def run(*command, capture=False):
     result = subprocess.run(command, check=True, text=True,
                             stdout=subprocess.PIPE if capture else None)
     return result.stdout.strip() if capture else None
+
+
+def install_tap_mac_rule():
+    from install_gns3_web_ingress import atomic_write
+
+    content = b"[Match]\nOriginalName=tap-gns3-e*\n\n[Link]\nMACAddressPolicy=none\n"
+    TAP_MAC_RULE.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(TAP_MAC_RULE, content)
+    info = TAP_MAC_RULE.stat()
+    if (info.st_uid, info.st_gid) != (0, 0):
+        os.chown(TAP_MAC_RULE, 0, 0)
+    if stat.S_IMODE(info.st_mode) != 0o644:
+        TAP_MAC_RULE.chmod(0o644)
+    # Also recover from interruption between writing the file and reloading udev.
+    # Reload only affects future device events; do not trigger rules on existing links.
+    run("udevadm", "control", "--reload")
 
 
 def api(base, path, data=None):
@@ -253,6 +271,7 @@ def web_application(args, web, package):
         print("DEPLOY_PREFLIGHT_OK web-app")
         return
 
+    install_tap_mac_rule()
     INSTALL.mkdir(parents=True, exist_ok=True)
     write_profile(marker, settings)
     for row in paths:
@@ -500,6 +519,8 @@ def main():
             raise ValueError("Invalid panel port.")
         if SOURCE == INSTALL:
             raise ValueError("Run from a fresh checkout separate from /opt/gns3-lab-panel.")
+        if not shutil.which("udevadm"):
+            raise ValueError("Required command unavailable: udevadm")
         run(sys.executable, "-B", SOURCE / "tools/verify_release.py")
         if args.web_app:
             if args.bridge or args.ovs_node or args.skip_build or args.symbols_dir or args.network_project:
@@ -531,6 +552,7 @@ def main():
             print("DEPLOY_PREFLIGHT_OK")
             return
 
+        install_tap_mac_rule()
         image = "goose-device:" + (SOURCE / "VERSION").read_text().strip()
         if not args.skip_build:
             run("docker", "build", "-t", image, SOURCE)

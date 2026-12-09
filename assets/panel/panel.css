@@ -265,19 +265,6 @@ select.gp-select:focus-visible { outline: 2px solid #2266c2; outline-offset: 2px
 }
 .gp-dataset-table .gp-remove { min-width: 34px; padding: 4px; }
 .gp-goose-params { grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); }
-@media (prefers-color-scheme: dark) {
-  .gp-field input:not([type="checkbox"]), .gp-field select { border-color: #45617c; }
-  select.gp-select, select.gp-select option, select.gp-select optgroup {
-    color: #ebf3fc; background-color: #213244; color-scheme: dark;
-  }
-  select.gp-select:focus-visible { outline-color: #83b9ff; }
-  .gp-batch-publications { border-color: #45617c; }
-  .gp-panel { background: #172432; color: #e4ebf3; border-color: #45617c; }
-  .gp-head, .gp-section, .gp-json, .gp-secondary { background: #213244; border-color: #45617c; }
-  .gp-head h2, .gp-section h3, .gp-list dd, .gp-json { color: #ebf3fc; }
-  .gp-list dt, .gp-muted, .gp-eyebrow, .gp-secondary, .gp-close, .gp-back { color: #b5cae0; }
-  .gp-port-list th { background: #172432; }
-}
 
 .gp-delivery h3 { font-size: .9rem; }
 .gp-delivery-table th { overflow-wrap: anywhere; }
