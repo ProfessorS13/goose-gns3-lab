@@ -243,7 +243,7 @@
       for (const b of [cancel,preview,apply]) b.hidden=ro;
       cancel.disabled=busy || (!k && !errors.length && !plan);
       const canChoose=target?.kind==="common" && isQos() && exceptionRows().length>0;
-      preview.disabled=busy || !!errors.length || (!k && !canChoose) || (!!value?.operation && blocked(lock));
+      preview.disabled=busy || blocked(lock) || !!errors.length || (!k && !canChoose);
       apply.disabled=busy || blocked(lock) || !!errors.length || !plan || (!k && !(canChoose && overwrite));
       for (const control of body.querySelectorAll("[data-port-stage]")) control.disabled=blocked(lock) || busy || control.dataset.portUnavailable==="true";
     }

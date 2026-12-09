@@ -7,8 +7,55 @@ import tempfile
 from uuid import UUID
 
 from run_artifact import evidence, GENERAL_SCHEMA_VERSION, render_run, validate_run
+from run_scenario import scenario_script
+from lab_devices import write_json
 
 LIMITS_MS = (3, 10, 20, 100)
+
+
+def publish_replay(panel, folder, item, window):
+    """Make the library index visible only after both replay formats have been validated."""
+    ident = str(UUID(item["id"]))
+    actions = []
+    with (folder / "manual-actions.jsonl").open(encoding="utf-8") as journal:
+        for line in journal:
+            row = json.loads(line)
+            if row["status"] == "applied":
+                if row["kind"] != "dataset":
+                    raise ValueError("Невозможно воспроизвести это изменение как действие DataSet.")
+                actions.append({"at_ms": row["t_ms"], "node": row.get("node_id", row["node"]), "stream": row["stream"],
+                                "values": {change["field"]: change["after"] for change in row["changes"]}})
+    if not actions:
+        return None
+    document = {"version": 1, "name": "Ручная запись " + ident, "window": window, "actions": actions}
+    script = scenario_script(document)
+    checked = panel.save_scenario({"name": document["name"], "script": script, "revision": 0}, check=True)
+    # Store normalized device names and the original millisecond timing as in the scenario editor.
+    write_json(folder / "replay.json", checked["scenario"])
+    (folder / "replay.goose").write_bytes(script.encode("utf-8"))
+    record = dict(checked, id=ident, revision=1)
+    with panel.scenario_lock:
+        target = panel.scenario_dir / (ident + ".json")
+        # The top-level *.json files are existing editor index records; raw interoperable
+        # .goose and JSON go in their own directory so the index never parses them as records.
+        sources = panel.scenario_dir / ident
+        filenames = ("replay.goose", "replay.json")
+        if target.exists() and json.loads(target.read_bytes()) != record:
+            raise ValueError("UUID воспроизведения занят другим сценарием.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if sources.exists():
+            if any((sources / f).read_bytes() != (folder / f).read_bytes() for f in filenames):
+                raise ValueError("Исходный сценарий библиотеки отличается от записи.")
+        else:
+            with tempfile.TemporaryDirectory(dir=target.parent, prefix=".replay-") as tmp:
+                complete = Path(tmp) / ident
+                complete.mkdir()
+                for name in filenames:
+                    (complete / name).write_bytes((folder / name).read_bytes())
+                complete.rename(sources)
+        if not target.exists():
+            write_json(target, record)
+    return ident
 
 
 def summarize_actions(path, proof):

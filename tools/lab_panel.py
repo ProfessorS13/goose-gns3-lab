@@ -31,7 +31,8 @@ import live_contract
 from live_jobs import Jobs, STATIONARY_UNSUPPORTED, plan as live_plan
 from capture_goose_taps import GOOSE_FILTER
 from config_core import canonical_bytes, project_hash, validate
-from lab_catalog import project_catalog, project_topology, redundancy_projects
+from lab_catalog import CatalogConflict, project_action, project_catalog, project_topology, redundancy_projects
+from project_files import ProjectUploads, export_project
 from gns3_redundancy_web import serve_redundancy
 from generate_dataset import generate as generate_dataset, generate_batch
 from gns3_autostart import DEVICE_BINARY, has_runtime, interface_flags, launch_runtime, stop_managed_runtime
@@ -1928,6 +1929,7 @@ def handler(args, contexts):
     origin = args.origin
     saved_review = SavedReview()
     activation_lock = Lock()
+    project_uploads = ProjectUploads()
     provisioning = args.root / "configs" / "web-provisioning.json"
     workers = redundancy_projects(args.root)
 
@@ -1981,10 +1983,12 @@ def handler(args, contexts):
             parts = address.path.strip("/").split("/")
             if not save and parts in (["api", "live-contract"], ["panel", "api", "live-contract"]):
                 return self.reply(200, live_contract.specification())
+            if parts[:2] == ["panel", "projects"] and len(parts) > 2:
+                return self.manage_project(parts[2:], save, parse_qs(address.query))
             if not save and (parts == ["panel", "projects"] or
                              len(parts) == 3 and parts[0] == "panel" and parts[2] == "topology"):
                 try:
-                    result = (project_catalog(args.gns3, panels, workers, provisioning.is_file()) if len(parts) == 2
+                    result = (project_catalog(args.gns3, panels, workers, provisioning.is_file(), state=args.state) if len(parts) == 2
                               else project_topology(args.gns3, parts[1]))
                     return self.reply(200, result)
                 except HTTPError as error:
@@ -2144,6 +2148,12 @@ def handler(args, contexts):
                             return self.topology_action(lambda body: panel.scenario_runs.stop(run), max_bytes=64)
                         if not save and parts[4] == "manual-actions":
                             return self.reply(200, panel.scenario_runs.manual_actions(run))
+                        if not save and parts[4] == "run.json":
+                            try:
+                                result = ScenarioHistory(panel.args.state, panel.args.project).engineering_run(run)
+                            except (BadZipFile, KeyError) as exc:
+                                raise ValueError("Архив прогона неполон или повреждён.") from exc
+                            return self.reply(200, result)
                         if not save and parts[4] == "archive" and panel.scenario_runs.status(run).get("archive"):
                             path = panel.scenario_runs.root / f"{run}.zip"
                             return self.download_artifact(path, f"goose-run-{run}.zip", path.stat().st_size)
@@ -2275,6 +2285,51 @@ def handler(args, contexts):
                 return self.reply(503, {"error": "Хранилище истории сейчас недоступно."})
             except (OSError, subprocess.SubprocessError, KeyError):
                 return self.reply(502, {"error": "Данные GNS3 или OVS сейчас недоступны."})
+
+        def manage_project(self, tail, save, query):
+            anchor = next(iter(panels.values()), None)
+            try:
+                if not save and tail == ["lock"]:
+                    if anchor is None:
+                        return self.reply(200, {"blocked": True, "status_known": False, "reason": "Нет настроенной панели."})
+                    return self.reply(200, live_jobs.lock_state(anchor))
+                if not save and len(tail) == 2 and tail[1] == "export":
+                    formats = query.get("format", ["archive"])
+                    if len(formats) != 1:
+                        raise ValueError("Укажите один формат экспорта.")
+                    with export_project(args.gns3, tail[0], formats[0]) as (stream, size, mime, filename):
+                        self.send_response(200)
+                        self.send_header("Content-Type", mime)
+                        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                        self.send_header("Content-Length", str(size))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        try:
+                            shutil.copyfileobj(stream, self.wfile)
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                    return
+                importing = tail == ["import"]
+                if not save or not (importing or len(tail) == 2 and tail[1] in ("open", "close", "delete")):
+                    return self.reply(404, {"error": "Операция менеджера проектов не найдена."})
+                if anchor is None:
+                    raise stand_console.ConsoleLocked("Состояние блокировки не определено.")
+                with stand_console.shared_lease(), live_jobs.admission_check(anchor):
+                    if importing:
+                        return self.topology_action(lambda body: project_uploads.receive(args.gns3, body), max_bytes=1024**2)
+                    result = self.topology_action(lambda body: project_action(args.gns3, tail[0], tail[1], body))
+                    snapshots.forget_project(tail[0])
+                    return result
+            except (stand_console.ConsoleLocked, CatalogConflict) as exc:
+                return self.reply(409, {"error": str(exc)})
+            except HTTPError as exc:
+                return self.reply(exc.code, {"error": f"Контроллер GNS3 вернул HTTP {exc.code}."})
+            except LookupError:
+                return self.reply(404, {"error": "Проект или файл не найден."})
+            except (ValueError, TypeError) as exc:
+                return self.reply(400, {"error": str(exc)})
+            except (OSError, RuntimeError) as exc:
+                return self.reply(502, {"error": str(exc)})
 
         def download_artifact(self, path, name, size):
             try:

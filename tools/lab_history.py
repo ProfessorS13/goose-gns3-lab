@@ -171,10 +171,50 @@ class ScenarioHistory:
             try:
                 status = self.run(path.parent.name)
                 runs.append({key: status.get(key) for key in
-                             ("id", "scenario", "status", "started_ns", "updated_ns", "archive", "mode")})
+                             ("id", "scenario", "status", "started_ns", "updated_ns", "archive", "mode",
+                              "artifact_schema_version")})
             except (LookupError, ValueError, KeyError, OSError):
                 continue
         return sorted(runs, key=lambda item: (item["updated_ns"] or 0, item["id"]), reverse=True)
+
+    def engineering_run(self, identifier):
+        from run_artifact import GENERAL_SCHEMA_VERSION, _evidence_refs, validate_run
+        status = self.run(identifier)
+        if not status.get("archive") or status.get("artifact_schema_version") != GENERAL_SCHEMA_VERSION:
+            raise LookupError("У этого прогона нет сохранённого run.json версии 1.1.")
+        with ZipFile(self.path / (status["id"] + ".zip")) as package:
+            manifest = json.loads(package.read("manifest.json"))
+            if (manifest.get("project"), manifest.get("id"), manifest.get("status")) != (
+                    self.project, status["id"], status["status"]):
+                raise ValueError("Архив относится к другому прогону.")
+            records = [r for r in manifest["files"] if r["file"] == "run.json"]
+            if len(records) != 1 or package.namelist().count("run.json") != 1:
+                raise ValueError("Запись run.json отсутствует или дублируется в архиве.")
+            raw = package.read("run.json")
+            if len(raw) != records[0]["bytes"] or sha256(raw).hexdigest() != records[0]["sha256"]:
+                raise ValueError("Контрольная сумма run.json не совпадает с манифестом.")
+            result = validate_run(json.loads(raw))
+            meta = result["metadata"]
+            if (meta["schema_version"], meta["project_id"], UUID(meta["run_id"]).hex, meta["status"]) != (
+                    GENERAL_SCHEMA_VERSION, self.project, status["id"], status["status"]):
+                raise ValueError("run.json относится к другому прогону или статусу.")
+            entries = {r["file"]:r for r in manifest["files"]}
+            if len(entries) != len(manifest["files"]) or len(set(package.namelist())) != len(package.namelist()):
+                raise ValueError("В архиве или манифесте есть повторяющиеся имена.")
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for ref in _evidence_refs(result):
+                    name = safe_name(ref["path"])
+                    entry = entries.get(name)
+                    if not entry or name not in package.NameToInfo or entry["sha256"] != ref["sha256"]:
+                        raise ValueError(f"{name}: нет подтверждённого источника в архиве.")
+                    if package.getinfo(name).file_size != entry["bytes"]:
+                        raise ValueError(f"{name}: размер источника не совпадает с манифестом.")
+                    if not (root/name).exists():
+                        with package.open(name) as source, (root/name).open("xb") as target:
+                            shutil.copyfileobj(source, target)
+                validate_run(result, root)
+        return result
 
     def details(self, identifier):
         status = self.run(identifier)

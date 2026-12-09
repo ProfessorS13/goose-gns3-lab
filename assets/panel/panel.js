@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = {bindKernelLink, kernelReading};
+    module.exports = {bindKernelLink, kernelReading, manualBar, manualDatasetPayload};
     return;
   }
   if (window.gooseLabPanelInitialized) return;
@@ -1599,7 +1599,7 @@
                 const {run} = await call(`${endpoint}/panel/${project}/scenario-runs`, undefined, AbortSignal.timeout(4000));
                 if (!panel.isConnected) return;
                 if (run?.id === mark.run && !run.archive) {
-                  requestWorkspacePage(workspaceUrl("tests", {labMode: "manual"}));
+                  requestWorkspacePage(workspaceUrl("topology"));
                   return;
                 }
               } catch { /* Archived runs can still be opened directly. */ }
@@ -1789,7 +1789,33 @@
       active.add(stop);
     }
     heading.append(element("h1", "gp-page-title", "Графики и таблицы метрик"), add);
-    content.append(heading, charts);
+    const recordings=element("details","gp-history-files"), records=element("div");
+    recordings.append(element("summary","","Архив ручных записей"),records);
+    const wanted=new URL(location.href).searchParams.get("labRun");
+    const base=endpoint+"/panel/"+project, ctl=new AbortController();
+    let historyReady=false, historyBusy=false;
+    recordings.ontoggle=async()=>{
+      if(!recordings.open || historyReady || historyBusy)return;
+      historyBusy=true;
+      try{
+        const history=await call(base+"/history",undefined,ctl.signal);
+        const rows=(history.scenario_runs || []).filter(r=>r.mode==="manual" && r.archive && r.artifact_schema_version==="1.1.0");
+        if(ctl.signal.aborted)return;
+        if(wanted)rows.sort((a,b)=>Number(b.id===wanted)-Number(a.id===wanted));
+        records.replaceChildren(...rows.map(r=>{
+          const item=element("p","gp-actions"), root=base+"/scenario-runs/"+encodeURIComponent(r.id);
+          const json=element("a","gp-secondary","run.json"),zip=element("a","gp-secondary","ZIP");
+          json.href=root+"/run.json";zip.href=root+"/archive";
+          const date=Number.isFinite(r.started_ns) ? new Date(r.started_ns/1e6).toLocaleString("ru-RU") : r.id;
+          item.append(element("span","",date+" · "+r.id.slice(0,8)),json,zip);
+          return item;
+        }));
+        if(!rows.length)records.append(element("p","gp-muted","Нет ручных записей с артефактом версии 1.1.0."));
+        historyReady=true;
+      }catch(e){if(!ctl.signal.aborted)records.textContent=e.message;}finally{historyBusy=false;}
+    };
+    content.append(heading,recordings,charts);
+    if(wanted)recordings.open=true;
     items.forEach(open);
     add.onclick = () => {
       const item = {graph: {...defaults}, interval: {}};
@@ -1799,7 +1825,7 @@
       charts.lastElementChild.querySelector("select")?.focus({preventScroll: true});
       charts.lastElementChild.scrollIntoView({block: "start"});
     };
-    return () => { for (const stop of active) stop(); };
+    return () => { ctl.abort(); for (const stop of active) stop(); };
   }
 
   function requestMetrics(url) {
@@ -1902,6 +1928,7 @@
     status.setAttribute("role", "status");
     status.hidden = true;
     const native = [...document.body.children].find(item => item.contains(map));
+    native?.classList.add("gp-native-host");
     workspace = {project, root, nav, content, status, native, nativeInert: native?.inert ?? false};
     header.append(brand, nav, status);
     root.append(header, content);
@@ -1912,7 +1939,11 @@
   function disposeWorkspace() {
     workspace.cleanup?.();
     workspace.scope?.abort();
-    if (workspace.native) workspace.native.inert = workspace.nativeInert;
+    recordingGuard(false);
+    if (workspace.native) {
+      workspace.native.inert = workspace.nativeInert;
+      workspace.native.classList.remove("gp-native-host");
+    }
     workspace.root.remove();
     document.body.classList.remove("gp-workspace-active", "gp-workspace-map");
     workspace = undefined;
@@ -1923,10 +1954,15 @@
     workspace.scope?.abort();
     workspace.scope = new AbortController();
     workspace.lock = undefined;
+    workspace.manualRun = undefined;
+    recordingGuard(false);
     workspace.status.hidden = true;
     metricRequests.clear();
     workspace.cleanup?.();
     workspace.cleanup = workspace.canLeave = workspace.stand = undefined;
+    if (new URL(location.href).searchParams.get("labMode") === "manual") {
+      history.replaceState(history.state,"",workspaceUrl("topology"));
+    }
     const params = new URLSearchParams(location.search);
     const legacyEditor = params.get("lab") === "scenarios";
     const page = legacyEditor ? "tests" : workspacePages.has(params.get("lab")) ? params.get("lab") : "topology";
@@ -1947,27 +1983,34 @@
       };
       return link;
     }));
+    const worker=window.gooseLabApplication?.workerMode?.();
+    if(worker){
+      for(const [key,text] of [["redundancy","Испытания"],["redundancy-analysis","Результаты"]]) {
+        const nativeLink=element("a","",text+" "+worker);
+        const url=new URL(location.href);url.searchParams.set("lab",key);nativeLink.href=url.href;
+        nav.append(nativeLink);
+      }
+    }
     content.replaceChildren();
     content.hidden = topology;
     content.scrollTop = 0;
     if (topology) {
       const current = workspace;
-      window.GooseUI.visiblePoll({
-        signal:current.scope.signal,
-        read:async signal => {
-          const scoped = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
-          const base = endpoint + "/panel/" + project;
-          const [lock, activity] = await Promise.all(["/console-lock","/scenario-runs"].map(path => call(base + path, undefined, scoped)));
-          return {lock, run:activity.run};
+      const base = endpoint + "/panel/" + project;
+      const bar=manualBar(current.root,{project, base, ui:window.GooseUI, signal:current.scope.signal,
+        request:(path,body,signal)=>call(base+path,body,signal), link:workspaceUrl,
+        inspect:(id,runId)=>{
+          if (inspector?.hasEdits?.() && !window.confirm("Закрыть несохранённый черновик и открыть DataSet?")) return;
+          closeInspector(); openPanel(project,"node",id,false,{inspector:true,manualRunId:runId});
         },
-        active:({lock,run}) => lock.blocked || runActive(run),
-        update:({lock,run}) => {
-          current.lock = lock;
-          current.status.textContent = runActive(run) ? runPhase(run) + " · " + run.scenario : "";
-          current.status.hidden = !runActive(run);
+        state:(lock,run)=>{
+          current.lock=lock;current.manualRun=run?.mode==="manual" && runActive(run) ? run : undefined;
+          recordingGuard(Boolean(current.manualRun));
+          current.status.textContent=runActive(run) ? runPhase(run)+" · "+run.scenario : "";
+          current.status.hidden=!runActive(run);
         },
-        onError:error => { current.lock = {status_known:false,blocked:true,reason:error.message}; },
       });
+      workspace.cleanup=bar.dispose;
     }
     if (!topology) closeInspector();
     if (page === "stand") {
@@ -1978,8 +2021,7 @@
       workspace.cleanup = stand.dispose;
     }
     if (page === "tests") {
-      if (params.get("labMode") === "manual") openManualRecording(project, content);
-      else if (!legacyEditor && params.get("labMode") !== "edit") {
+      if (!legacyEditor && params.get("labMode") !== "edit") {
         const controller = new AbortController();
         const request = (path, body) => call(endpoint+"/panel/"+project+path,body,
           AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]));
@@ -2036,126 +2078,175 @@
     }
   });
 
-  function openManualRecording(project, host) {
-    const url = `${endpoint}/panel/${project}/scenario-runs`;
-    const screen = element("section", "gp-scenario-editor");
-    const header = element("h1", "gp-page-title", "Ручная запись");
-    const back = element("a", "gp-secondary", "К сценариям и испытаниям");
-    back.href = workspaceUrl("tests");
-    back.onclick = event => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      requestWorkspacePage(new URL(back.href));
-    };
-    const actions = element("div", "gp-actions");
-    const start = element("button", "gp-primary", "Начать запись");
-    const finish = element("button", "gp-secondary", "Завершить запись");
-    const review = element("button", "gp-secondary", "Открыть разбор");
-    const map = element("button", "gp-secondary", "Смотреть схему");
-    const status = element("p", "gp-result");
-    status.setAttribute("role", "status");
-    const note = element("p", "gp-muted", "Запустите устройства на схеме. Запись использует текущие настройки и сохраняет кадры в архив прогона.");
-    const journal = element("section", "gp-manual-journal");
-    const journalStatus = element("p", "gp-muted");
-    const journalList = element("ol");
-    journal.append(element("h2", "", "Изменения на схеме"),
-      element("p", "gp-muted", "Время от начала захвата до подтверждения команды панелью."), journalStatus, journalList);
-    actions.append(start, finish, map, review);
-    screen.append(header, back, note, actions, status, journal);
-    host.append(screen);
-    let run, timer, busy = false, ready = false, error = "", finishing = false, generation = 0;
-    let journalSignature;
-    function paintJournal(data) {
-      const signature = JSON.stringify([run?.id, data]);
-      if (journalSignature === signature) return;
-      journalSignature = signature;
-      const rows = data?.actions || [];
-      journalStatus.textContent = data?.error || (data?.actions == null
-        ? "Журнал появится после начала записи." : rows.length ? `Действий: ${data.total}${data.total > rows.length ? " · показаны последние 200" : ""}`
-          : "Изменений пока нет.");
-      const outcomes = {applied: "Применено", no_change: "Без изменений", rejected: "Отклонено", uncertain: "Результат не подтверждён"};
-      const properties = {timing: "интервалы отправки", dataset: "поля DataSet", goose: "параметры GOOSE",
-        stream: "состав потоков", device: "устройство", publications: "публикации", subscriptions: "подписки"};
-      journalList.replaceChildren(...rows.map(action => {
-        const row = element("li");
-        const operation = action.kind === "dataset" ? "Значения DataSet" : "Конфигурация";
-        row.append(element("strong", "", `${action.at_ms.toFixed(3)} мс · ${action.node} · ${operation} · ${outcomes[action.status]}`));
-        if (action.error) row.append(element("p", "gp-muted", action.error));
-        if (action.status === "applied" && action.kind === "dataset" && action.changed_known) {
-          const fields = action.changes.map(field => `${field.field}=${JSON.stringify(field.after)}`).join(", ");
-          row.append(element("code", "", `at(${Math.round(action.at_ms)}, ${JSON.stringify(action.node)}, ${JSON.stringify(action.stream)}, [${fields}])`));
-        }
-        if (action.changes?.length) {
-          const changes = element("details");
-          changes.append(element("summary", "", "Было → стало"));
-          for (const change of action.changes) {
-            const target = [change.node, properties[change.section], change.stream, properties[change.field] || change.field]
-              .filter(Boolean).join(" · ");
-            const before = change.before === null ? "—" : JSON.stringify(change.before);
-            const after = change.after === null ? "—" : JSON.stringify(change.after);
-            changes.append(element("p", "", `${target}: ${before} → ${after}`));
-          }
-          row.append(changes);
-        }
-        return row;
-      }));
+  function manualBar(host,{project, base, ui, signal, request, link, inspect, state}) {
+    const bar=element("section","gp-manual-bar");bar.setAttribute("aria-label","Ручная запись");
+    const start=element("button","gl-button gl-primary","Начать ручную запись");
+    const stop=element("button","gl-button","Завершить ручную запись");
+    const quick=element("button","gl-button","Открыть DataSet");
+    const picker=element("select");picker.setAttribute("aria-label","Устройство для DataSet");
+    const note=element("span","gp-manual-status");note.setAttribute("role","status");
+    const clock=element("time");
+    const details=element("details","gp-manual-log"), count=element("summary"), journal=element("ol");
+    details.append(count,journal);
+    const archive=element("a","gl-button","Скачать ZIP"),replay=element("a","gl-button","Открыть сценарий");
+    const analysis=element("a","gl-button","Анализ"),metrics=element("a","gl-button","Метрики");
+    for (const b of [start,stop,quick]) b.type="button";
+    bar.append(start,stop,clock,picker,quick,details,archive,analysis,metrics,replay,note);host.append(bar);
+    let lock, run, reports, devices=[], listFor, lastReady, error="", busy=false, stopping=false;
+    let dialog, generation=0, timer, clockAnchor;
+    const active=()=>run && !["completed","failed","cancelled"].includes(run.status);
+    const recording=()=>run?.project===project && run.mode==="manual" && run.status==="running" && !stopping;
+    const stateSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(15000)]);
+    const idle=()=>lock?.status_known===true && lock.blocked===false && !active();
+    function drawClock() {
+      if (!clockAnchor) { clock.textContent="";return; }
+      const elapsed=Math.max(0,clockAnchor.ms+(clockAnchor.running?performance.now()-clockAnchor.at:0));
+      const seconds=Math.floor(elapsed/1000);
+      clock.textContent=`${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,"0")}`;
     }
     function paint() {
-      const active = runActive(run);
-      const manual = run?.mode === "manual";
-      start.disabled = !ready || busy || Boolean(active);
-      finish.hidden = !manual || !active;
-      finish.disabled = busy || finishing || run?.status !== "running";
-      review.hidden = !manual || !run?.archive;
-      const stage = ready ? run ? (finishing && run.status === "running" ? "Завершаем запись…" : runPhase(run)) : "" : "Читаем состояние…";
-      const message = [stage, error || run?.error].filter(Boolean).join(" · ");
-      if (status.textContent !== message) status.textContent = message;
+      const manual=run?.mode==="manual" && run.project===project;
+      start.hidden=Boolean(active() && manual);start.disabled=busy || !idle();
+      stop.hidden=!manual || !active();stop.disabled=busy || !recording();
+      picker.hidden=quick.hidden=!recording();quick.disabled=busy || !picker.value;
+      archive.hidden=!manual || !run.archive;replay.hidden=!manual || !run.replay_scenario_id;
+      analysis.hidden=archive.hidden;metrics.hidden=archive.hidden || run.artifact_schema_version!=="1.1.0";
+      if(!archive.hidden)archive.href=base+"/scenario-runs/"+encodeURIComponent(run.id)+"/archive";
+      if(!analysis.hidden)analysis.href=link("analysis",{labRun:run.id});
+      if(!metrics.hidden)metrics.href=link("metrics",{labRun:run.id});
+      if(!replay.hidden)replay.href=link("tests",{labMode:"edit",labScenario:run.replay_scenario_id});
+      details.hidden=!manual || !reports;clock.hidden=!manual || !clockAnchor;
+      count.textContent=`Действий: ${reports?.total ?? 0}`;
+      const phase={warmup:"Стабилизация",settle:"Стабилизация",measure:"Идёт запись",rx_tail:"Дозапись RX",cooldown:"Выдержка"};
+      note.textContent=error || (manual && active() ? (stopping?"Завершаем запись":phase[run.phase]||"Подготовка записи")+" · Правки QoS и OVS заблокированы." :
+        !idle()? (lock?.reason || "Ожидаем свободный стенд") : manual && run.status==="failed"? run.error||"Ошибка записи" : "");
+      drawClock();
     }
-    async function action(path, stop = false) {
-      if (busy) return;
-      ++generation;
-      busy = true;
-      error = "";
-      paint();
-      try {
-        run = await call(url + path, {}, AbortSignal.timeout(15000));
-        finishing = stop;
-      } catch (failure) { error = failure.message; }
-      finally { busy = false; paint(); }
+    function showJournal(data) {
+      reports=data;
+      const rows=(data?.actions || []).slice(-5).reverse();
+      journal.replaceChildren(...rows.map(a=>element("li","",`${Math.round(a.t_ms ?? a.at_ms)} мс · ${a.node} · ${a.stream || a.kind} · ${a.status}`)));
+      if (Number.isFinite(data?.elapsed_ms)) clockAnchor={ms:data.elapsed_ms,at:performance.now(),running:recording()};
+      else clockAnchor=null;
     }
-    async function poll() {
-      const request = generation;
-      try {
-        if (document.visibilityState !== "visible") return;
-        const state = await call(url, undefined, AbortSignal.timeout(5000));
-        if (!busy && request === generation) {
-          if (state.run?.id !== run?.id) finishing = false;
-          run = state.run;
-          ready = true;
-          if (run?.mode === "manual") {
-            const data = await call(`${url}/${run.id}/manual-actions`, undefined, AbortSignal.timeout(4000))
-              .catch(failure => ({error: failure.message}));
-            if (request === generation) paintJournal(data);
-          } else paintJournal();
-        }
-      } catch (failure) { if (!ready && !busy) error = failure.message; }
+    function activeDevices(inventory) {
+      if(inventory?.project_id!==project) throw Error("Список устройств относится к другому проекту.");
+      return inventory.nodes.filter(n=>n.kind==="device" && n.status==="started");
+    }
+    function setDevices(nodes) {
+      const selected=picker.value;
+      devices=nodes;
+      const pubs=nodes.filter(n=>n.config?.publications?.length);
+      picker.replaceChildren(...pubs.map(n=>{const o=element("option","",n.name);o.value=n.node_id;return o;}));
+      if(pubs.some(n=>n.node_id===selected)) picker.value=selected;
+    }
+    async function read(signal) {
+      const serial=generation;
+      const [gate,activity]=await Promise.all([request("/console-lock",undefined,signal),request("/scenario-runs",undefined,signal)]);
+      const item=activity.run;
+      if(item && item.project!==project) throw Error("Сервер вернул запись другого проекта.");
+      let evidence, inventory;
+      if(item?.mode==="manual") {
+        const path="/scenario-runs/"+encodeURIComponent(item.id);
+        [evidence,inventory]=await Promise.all([
+          lastReady===item.id ? reports : request(path+"/manual-actions",undefined,signal),
+          item.status==="running" && listFor!==item.id ? request("/stand",undefined,signal) : null,
+        ]);
+      }
+      return {gate,item,evidence,inventory,serial};
+    }
+    function update(res) {
+      if(signal.aborted || res.serial!==generation || busy) return;
+      if(run?.id!==res.item?.id) { stopping=false;listFor=lastReady=undefined; }
+      run=res.item;lock=res.gate;
+      if(res.inventory) { setDevices(activeDevices(res.inventory));listFor=run.id; }
+      showJournal(res.evidence);
+      if(run?.mode==="manual" && !active() && res.evidence) lastReady=run.id;
+      state(lock,run);paint();
+    }
+    async function operation(fn) {
+      if(busy || signal.aborted)return;
+      busy=true;++generation;error="";paint();
+      try { await fn(); }
+      catch(e) { if(!signal.aborted) error=e.message; }
       finally {
-        if (screen.isConnected) {
-          paint();
-          timer = setTimeout(poll, runActive(run) ? 2000 : 30000);
+        if(!signal.aborted) {
+          busy=false;paint();
+          try {update(await read(stateSignal()));} catch(e){if(!signal.aborted) fail(e);}
         }
       }
     }
-    start.onclick = () => action("/manual");
-    finish.onclick = () => action(`/${run.id}/stop`, true);
-    map.onclick = () => requestWorkspacePage(workspaceUrl("topology"));
-    review.onclick = () => requestWorkspacePage(workspaceUrl("analysis", {labRun: run.id, labTab: "changes"}));
-    workspace.cleanup = () => clearTimeout(timer);
+    function fail(e) {
+      if(busy || signal.aborted)return;
+      lock={blocked:true,status_known:false,reason:e.message};
+      state(lock,run);note.textContent=e.message;paint();
+    }
+    const poll=ui.visiblePoll({signal,read,update,onError:fail,active:res=>res.gate.blocked || !!active()});
+    function setTimer(){
+      clearInterval(timer);
+      if(!signal.aborted && !document.hidden) timer=setInterval(drawClock,1000);
+    }
+    document.addEventListener("visibilitychange",setTimer);setTimer();
+    start.onclick=()=>operation(async()=>{
+      const scoped=stateSignal();
+      const [gate,inventory]=await Promise.all([request("/console-lock",undefined,scoped),request("/stand",undefined,scoped)]);
+      if(signal.aborted)return;
+      const nodes=activeDevices(inventory);
+      if(!nodes.length) throw Error("Нет запущенных управляемых устройств для ручной записи.");
+      const accepted=await new Promise(resolve=>{
+        dialog=ui.ConfirmDialog({title:"Начать ручную запись?",message:"Активные устройства: "+nodes.map(n=>n.name).join(", "),
+          lock:gate,onConfirm:()=>resolve(true),onCancel:()=>resolve(false)});
+      });
+      if(!accepted || signal.aborted)return;
+      run=await request("/scenario-runs/manual",{},stateSignal());
+      if(signal.aborted)return;
+      if(run.project!==project || run.mode!=="manual") throw Error("Ответ не относится к ручной записи проекта.");
+      setDevices(nodes);listFor=run.id;stopping=false;state({status_known:true,blocked:true},run);
+    });
+    stop.onclick=()=>operation(async()=>{
+      if(!recording())return;
+      const id=run.id;
+      const answer=await request("/scenario-runs/"+encodeURIComponent(id)+"/stop",{},stateSignal());
+      if(signal.aborted)return;
+      if(answer.id!==id || answer.project!==project) throw Error("Ответ завершения относится к другой записи.");
+      stopping=true;run=answer;state(lock,run);
+    });
+    quick.onclick=()=>{if(recording() && devices.some(n=>n.node_id===picker.value)) inspect(picker.value,run.id);};
+    picker.onchange=paint;
     paint();
-    paintJournal();
-    poll();
+    const size=typeof ResizeObserver==="function" ? new ResizeObserver(()=>{
+      if(!signal.aborted) document.body.style.setProperty("--gp-manual-height",bar.offsetHeight+"px");
+    }) : null;
+    size?.observe(bar);
+    return {dispose(){poll();size?.disconnect();document.body.style.removeProperty("--gp-manual-height");clearInterval(timer);
+      document.removeEventListener("visibilitychange",setTimer);if(dialog?.open)dialog.close();bar.remove();}};
   }
 
+  function manualDatasetPayload(project,stream,data,readRun,current,expected) {
+    if(!data || !data.run || !stream) throw Error("Сначала прочитайте DataSet работающего устройства.");
+    if((current?.id ?? null)!==readRun || (expected && expected!==readRun) ||
+       (current && (current.project!==project || current.mode!=="manual" || current.status!=="running"))) {
+      throw Error("Состояние записи изменилось. Обновите значения DataSet.");
+    }
+    return {stream,run:current?.id || data.run,revision:data.revision,values:data.values};
+  }
+
+  function activeManualRun(project) {
+    return workspace?.project===project && workspace.page==="topology" ? workspace.manualRun : undefined;
+  }
+
+  function recordingGuard(locked) {
+    document.body.classList.toggle("gp-manual-active",locked);
+    if(locked) {
+      for(const editor of document.querySelectorAll(".gp-panel .gp-editor:not(.gp-runtime-dataset),.gp-panel .gp-node-actions,.gp-add-device,.gp-add-switch")){
+        if(!editor.inert){editor.dataset.recordingPause="";editor.inert=true;}
+      }
+    }else{
+      for(const editor of document.querySelectorAll("[data-recording-pause]")){
+        editor.inert=false;delete editor.dataset.recordingPause;
+      }
+    }
+  }
   async function openScenarios(project, host, testing, initialScenario) {
     const url = `${endpoint}/panel/${project}/scenarios`;
     const runsUrl = `${endpoint}/panel/${project}/scenario-runs`;
@@ -2252,10 +2343,8 @@
     tabs.setAttribute("aria-label", "Сценарии и испытания");
     const edit = element("a", "", "Редактор сценариев");
     const test = element("a", "", "Подготовка и запуск");
-    const manual = element("a", "", "Ручная запись");
-    manual.href = workspaceUrl("tests", {labMode: "manual"});
     (testing ? test : edit).setAttribute("aria-current", "page");
-    for (const link of [edit, test, manual]) {
+    for (const link of [edit, test]) {
       link.onclick = event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
@@ -2542,9 +2631,11 @@
     const actions = element("div", "gp-actions");
     const archive = element("a", "gp-secondary", "Скачать ZIP");
     archive.href = url + "/archive";
+    const jsonFile=element("a","gp-secondary","run.json");
+    jsonFile.href=url+"/run.json";jsonFile.hidden=true;
     const compare = element("button", "gp-secondary", "Сравнить прогоны");
     compare.onclick = () => requestWorkspacePage(workspaceUrl("analysis", {labCompare: "1", labLeft: run}));
-    actions.append(back, archive, compare);
+    actions.append(back, archive, jsonFile, compare);
     header.append(title, actions);
     const status = element("p", "gp-muted gp-review-status");
     status.setAttribute("role", "status");
@@ -2602,6 +2693,9 @@
     workspace.cleanup = () => pending?.abort();
     screen.append(header, status, body);
     host.append(screen);
+    call(endpoint+"/panel/"+project+"/history",undefined,AbortSignal.timeout(8000)).then(history=>{
+      if(screen.isConnected)jsonFile.hidden=!(history.scenario_runs || []).some(r=>r.id===run && r.archive && r.artifact_schema_version==="1.1.0");
+    }).catch(()=>{});
     const query = new URLSearchParams([...params].filter(([key]) => ["t1", "t2", "flow", "device", "page", "frame"].includes(key)));
     navigate(page, query);
   }
@@ -2810,6 +2904,9 @@
           actions.append(review);
         }
         actions.append(archive);
+        if(run.artifact_schema_version==="1.1.0"){
+          const json=element("a","gp-secondary","run.json");json.href=url+"/run.json";actions.append(json);
+        }
         detail.append(actions);
         if (data.files?.length) {
           const files = element("details", "gp-history-files");
@@ -4501,6 +4598,13 @@
   }
 
   async function call(url, data, signal) {
+    if(data!==undefined && workspace?.manualRun) {
+      const path=new URL(url,location.href).pathname.split("/panel/"+workspace.project+"/")[1];
+      if(path && (/^(?:common-qos|project-qos|ovs|profile|background-profile|switch-templates)(?:\/|$)/.test(path) ||
+        (/^node\//.test(path) && !path.endsWith("/dataset")))) {
+        throw Error("Ручная запись активна. Правки конфигурации, QoS и OVS заблокированы до её завершения.");
+      }
+    }
     if (data === undefined) {
       if (document.visibilityState === "hidden") throw new DOMException("Вкладка скрыта", "AbortError");
       signal = signal ? AbortSignal.any([signal,visibleReads.signal]) : visibleReads.signal;
@@ -4810,7 +4914,7 @@
     templateEditor.append(element("summary", "", "Сохранить как шаблон"), templateFields);
     templateEditor.hidden = true;
     draft.append(adapterGroup, templateEditor, form, code, format, actions, draftStatus, reviewPanel, message);
-    const datasetEditor = element("div", "gp-body gp-editor");
+    const datasetEditor = element("div", "gp-body gp-editor gp-runtime-dataset");
     datasetEditor.hidden = true;
     const datasetFields = element("div", "gp-form-fields");
     const datasetValues = element("div", "gp-form-fields");
@@ -4826,6 +4930,7 @@
     datasetActions.append(applyDataset, readDataset);
     datasetEditor.append(datasetFields, datasetActions, datasetStatus);
     panel.append(header, overviewButton, workspace, warning, overview, nodeActions, footer, captureFeedback, draft, datasetEditor);
+    let openDatasetFor = layout.manualRunId;
     const state = {
       panel, kind, id, dirty: false, editVersion: 0, model: undefined, revision: 0,
       url: panelUrl, configure, point: layout.point, editor: layout.editor,
@@ -5390,7 +5495,7 @@
     }
     overviewButton.onclick = () => showView("overview");
     draftButton.onclick = () => showView("draft");
-    let dataset;
+    let dataset, readRunId;
     let datasetBusy = false;
 
     function renderDataset(data) {
@@ -5412,6 +5517,7 @@
       datasetBusy = true;
       const stream = selectStream.value;
       const values = dataset;
+      const observedRun = activeManualRun(project)?.id ?? null;
       if (!write) {
         dataset = undefined;
         datasetValues.replaceChildren();
@@ -5421,9 +5527,18 @@
       datasetMessage(write ? "Применение…" : "Чтение значений…");
       try {
         const signal = AbortSignal.timeout(20000);
-        const result = write
-          ? await call(state.url + "/dataset", {stream, run: values.run, revision: values.revision, values: values.values}, signal)
-          : await call(state.url + "/dataset?stream=" + encodeURIComponent(stream), undefined, signal);
+        let result;
+        if(write) {
+          const current=activeManualRun(project);
+          if(current || readRunId || layout.manualRunId) {
+            const latest=(await call(endpoint+"/panel/"+project+"/scenario-runs",undefined,signal)).run;
+            result=await call(state.url+"/dataset", manualDatasetPayload(project,stream,values,readRunId,latest,layout.manualRunId),signal);
+          } else result=await call(state.url+"/dataset",manualDatasetPayload(project,stream,values,null,null,null),signal);
+        } else {
+          result=await call(state.url+"/dataset?stream="+encodeURIComponent(stream),undefined,signal);
+          if(observedRun!==(activeManualRun(project)?.id ?? null)) throw Error("Сменилась запись. Обновите значения.");
+          readRunId=observedRun;
+        }
         if (!panelOpen()) return;
         renderDataset(result);
         datasetMessage(write && result.revision !== values.revision
@@ -5710,6 +5825,9 @@
             state.publicationKeys = key;
           }
           datasetButton.hidden = !streams.length;
+          if (openDatasetFor && streams.length && activeManualRun(project)?.id===openDatasetFor) {
+            openDatasetFor=null;datasetButton.onclick();
+          }
         }
         renderSummary(summary, data);
         if (graphs) graphs.hidden = !data.tap;
@@ -5727,6 +5845,7 @@
       }
       if (panelOpen()) state.timer = setTimeout(update, 1500);
     }
+    if (activeManualRun(project)) recordingGuard(true);
     update();
   }
 

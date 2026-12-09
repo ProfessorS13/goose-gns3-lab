@@ -19,6 +19,7 @@ from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from capture_goose_taps import TICK_S
+from background_node import STAR, CASCADE
 from compact_run import export_compact
 from gns3_autostart import load_config as autostart_config, reconcile_devices
 from lab_devices import write_json
@@ -26,6 +27,7 @@ from lab_metrics import VM_RESOURCES, VM_RESOURCE_SAMPLES, resource_summary, sam
 from lab_ovs import bridge_lock
 from lab_qos import read_qos, require_verified
 from live_link_probe import remote_run
+from manual_run_artifact import publish_replay, write_manual_run
 from nps_cascade_transit import visual_ports
 from ovs_profiles import effective, switch_snapshot
 from project_isolation import run_guard
@@ -200,6 +202,8 @@ class ScenarioRuns:
                 script = source["content"] if source and source["format"] == "goose" else scenario["script"]
                 (folder / "scenario.goose").write_bytes(script.encode("utf-8"))
                 write_json(folder / TRAFFIC_PHASES, self.new_traffic_phases(item["window"]))
+            else:
+                item["window"] = dict(EVENT_WINDOW)
             if preparation is not None:
                 write_json(folder / "preflight.json", preparation)
             item = self.update(item, "starting", scenario_source=source_file)
@@ -214,13 +218,36 @@ class ScenarioRuns:
 
     def run_locked(self, item, cancelled, lease, bridges, guard):
         status, error = "failed", None
+        published = False
+        handled_error = None
+
+        def finish(postflight_error):
+            nonlocal published, handled_error, status, error
+            handled_error = postflight_error
+            if postflight_error is not None:
+                status = "failed"
+                error = f"{error} / {postflight_error}" if error else str(postflight_error)
+            self.finalize(item, status, error)
+            published = True
+
         try:
             with lease:
+                if item.get("mode") == "manual":
+                    guard.on_postflight = finish
                 item, status, error = self.run(item, cancelled, bridges, guard)
         except Exception as failure:
-            status = "failed"
-            error = f"{error} / {failure}" if error else str(failure)
-        self.finalize(item, status, error)
+            if published and handled_error is failure:
+                return
+            if published:
+                # Restoration of polling itself failed after the postflight and ZIP.
+                # Keep the original result, then publish the terminal failure explicitly.
+                path = self.root / item["id"] / "run.json"
+                if path.exists():
+                    path.replace(path.with_name("run-before-release.json"))
+            finish(failure)
+        else:
+            if not published:
+                finish(None)
 
     def begin_manual(self, body):
         if body:
@@ -230,8 +257,11 @@ class ScenarioRuns:
     def manual_actions(self, run):
         item = self.status(run)
         rows = read_manual_actions(self.root / run / MANUAL_JOURNAL)
+        start = item.get("measure_start_mono_ns")
+        end = item.get("measure_end_mono_ns", time.monotonic_ns())
         return {"actions": rows[-200:] if rows is not None else None,
-                "total": len(rows or ()), "start_ns": item.get("capture_start_ns")}
+                "total": len(rows or ()), "start_ns": item.get("measure_start_realtime_ns", item.get("capture_start_ns")),
+                "server_now_ns": time.time_ns(), "elapsed_ms": None if start is None else (end-start) // 1_000_000}
 
     def manual_action(self, kind, node, action, *, authorize=None):
         with self.lock, ExitStack() as access:
@@ -243,7 +273,7 @@ class ScenarioRuns:
             if item.get("mode") != "manual" or item["status"] != "running" or self.cancelled.is_set():
                 raise ValueError("Изменение доступно во время активной ручной записи или после завершения прогона.")
             path = self.root / item["id"] / MANUAL_JOURNAL
-            event = {"kind": kind, "node": node, "requested_ns": time.time_ns(), "status": "uncertain"}
+            event = {"kind": kind, "node": node, "node_id": node, "requested_ns": time.time_ns(), "status": "uncertain"}
             if kind == "config" or authorize is not None:
                 event["_expected_runtimes"] = self.manual_runtimes
             # Open before touching the device so a missing journal prevents the command.
@@ -273,7 +303,11 @@ class ScenarioRuns:
                     event.pop("_runtime_updates", None)
                     event["reported_ns"] = time.time_ns()
                     event["reported_monotonic_ns"] = time.monotonic_ns()
-                    event["at_ms"] = (event["reported_ns"] - item["capture_start_ns"]) / 1_000_000
+                    if "measure_start_mono_ns" in item:
+                        elapsed = event["reported_monotonic_ns"] - item["measure_start_mono_ns"]
+                    else:
+                        elapsed = event["reported_ns"] - item["capture_start_ns"]
+                    event.update(at_ms=elapsed / 1_000_000, t_ms=elapsed // 1_000_000)
                     output.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
                     output.flush()
                     try:
@@ -290,6 +324,9 @@ class ScenarioRuns:
                 raise ValueError("Исполнение закончено. Приложение сохраняет результаты.")
             if item.get("mode") == "manual" and item["status"] != "running":
                 raise ValueError("Дождитесь начала записи.")
+            if item.get("mode") == "manual":
+                item = self.update(item, "recording", phase="rx_tail", measure_end_mono_ns=time.monotonic_ns(),
+                                   measure_end_realtime_ns=time.time_ns())
             self.cancelled.set()
             return item
 
@@ -843,14 +880,30 @@ class ScenarioRuns:
                     with (folder / "capture-clock.jsonl").open(encoding="utf-8") as clock:
                         first_batch = next(row for line in clock
                                            if (row := json.loads(line)).get("event") == "capture_batch")
-                    item = self.update(item, "running", capture_start_ns=first_batch["start_ns"])
+                    window = item["window"]
+                    self.update(item, "preparing", phase="settle")
+                    self.wait_until(time.monotonic_ns() + round(window["settle_s"] * 1e9), cancelled, capture)
+                    with self.lock:
+                        item = self.update(item, "running", phase="measure", capture_start_ns=first_batch["start_ns"],
+                                           measure_start_mono_ns=time.monotonic_ns(), measure_start_realtime_ns=time.time_ns())
                     try:
                         while not cancelled.wait(0.25):
                             if capture.poll() is not None:
                                 raise ValueError("Захват OVS прервался во время записи.")
                     finally:
                         with self.lock:
-                            item = self.update(item, "recording")
+                            latest = self.status(item["id"])
+                            if "measure_end_mono_ns" in latest:
+                                item = latest
+                            else:
+                                item = self.update(item, "recording", measure_end_mono_ns=time.monotonic_ns(),
+                                                   measure_end_realtime_ns=time.time_ns())
+                    # The stop signal closes admission for DataSet edits. The capture has
+                    # its own stop file; finish its RX interval before closing its context.
+                    tail = {"status": "recording", "deadline_mono_ns":
+                            item["measure_end_mono_ns"] + round(window["rx_tail_s"] * 1e9)}
+                    self.wait_capture_tail(folder / "capture-clock.jsonl", tail, capture, Event())
+                    item["rx_tail_observed_end_mono_ns"] = tail["observed_end_mono_ns"]
                 else:
                     scenario = folder / "scenario.json"
                     _, _, actions = read_scenario(scenario, allow_names=True)
@@ -1022,16 +1075,20 @@ class ScenarioRuns:
             if (folder / "capture.pcapng").is_file():
                 try:
                     self.update(item, "analyzing")
-                    delivery_report = delivery(folder, item["id"])
+                    selection = None
+                    if manual and "measure_end_realtime_ns" in item:
+                        selection = (item["measure_start_realtime_ns"], item["measure_end_realtime_ns"])
+                    delivery_report = delivery(folder, item["id"], selection_ns=selection)
                     write_json(folder / "delivery.json", delivery_report)
                     if not manual:
                         item["mandatory_checks"] = delivery_report["mandatory_checks"]
                 except (AttributeError, KeyError, OSError, TypeError, ValueError) as failure:
                     logging.warning("scenario delivery %s: %s", item["id"], failure)
-        if not manual and status == "completed":
-            item = self.update(item, "running", phase="cooldown")
+        if status == "completed":
+            item = self.update(item, "recording" if manual else "running", phase="cooldown")
             try:
-                self.wait_until(time.monotonic_ns() + round(item["window"]["cooldown_s"] * 1e9), cancelled)
+                self.wait_until(time.monotonic_ns() + round(item["window"]["cooldown_s"] * 1e9),
+                                Event() if manual else cancelled)
             except ValueError as failure:
                 status, error = "cancelled", str(failure)
         return item, status, error
@@ -1059,6 +1116,11 @@ class ScenarioRuns:
         return qos
 
     def finalize(self, item, status, error):
+        if item.get("mode") == "manual" and "measure_end_mono_ns" not in item:
+            # A worker or service can fail before returning the updated in-memory item.
+            # Use only persisted observations from this recording for its partial artifact.
+            latest = self.status(item["id"])
+            item = {**latest, **item}
         if item.get("mode") == "scenario":
             item = dict(item, execution_status=status)
             if "mandatory_checks" not in item:
@@ -1075,6 +1137,31 @@ class ScenarioRuns:
                          if item["deadline_result"]["status"] == "violated"
                          else "Сроки сценария не подтверждены журналами исполнения.")
         folder = self.root / item["id"]
+        if item.get("mode") == "manual" and "measure_start_mono_ns" in item:
+            window = {key: item["window"][key] for key in EVENT_WINDOW}
+            start = item["measure_start_mono_ns"]
+            stop = item.get("measure_end_mono_ns")
+            try:
+                if stop is None:
+                    # A service interruption has no operator stop timestamp. Bound this
+                    # partial record at the last confirmed action, or at measurement start.
+                    rows = read_manual_actions(folder / MANUAL_JOURNAL) or []
+                    stop = rows[-1]["reported_monotonic_ns"] if rows else start
+                    item = dict(item, measure_end_mono_ns=stop, end_source="last_recorded_action_or_start")
+                ident = publish_replay(self.panel, folder, item, window)
+                item = dict(item, replay_scenario_id=ident)
+            except Exception as failure:
+                status = "failed"
+                error = f"{error} / {failure}" if error else str(failure)
+            try:
+                topology = {STAR: "star", CASCADE: "cascade"}.get(item["project"], "generic")
+                artifact = write_manual_run(folder, dict(item, status=status), measure_start_mono_ns=start,
+                                            measure_end_mono_ns=stop, topology=topology,
+                                            replay_file="replay.goose" if item.get("replay_scenario_id") else None, **window)
+                item = dict(item, artifact_schema_version=artifact["metadata"]["schema_version"])
+            except Exception as failure:
+                status = "failed"
+                error = f"{error} / {failure}" if error else str(failure)
         archive = self.root / (item["id"] + ".zip")
         temporary = archive.with_suffix(".zip.tmp")
         result = dict(item, status=status, error=error, updated_ns=time.time_ns(), archive=True)
@@ -1092,6 +1179,7 @@ class ScenarioRuns:
                     package.write(path, path.name)
             temporary.replace(archive)
         except (OSError, ValueError) as failure:
+            result.pop("artifact_schema_version", None)
             result.update(status="failed", error=f"Архив не сформирован: {failure}", archive=False)
         finally:
             temporary.unlink(missing_ok=True)

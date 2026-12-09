@@ -238,6 +238,11 @@ class Guard:
         self.helper = None
         self.qos_panel = qos_panel
         self.qos_bridges = set()
+        self.on_postflight = None
+
+    def finish_under_lease(self, exc_type, error, traceback):
+        if self.on_postflight is not None:
+            self.on_postflight(error)
 
     def record(self, label, snapshot):
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", label):
@@ -271,6 +276,7 @@ def run_guard(project_id, evidence_dir, *, gns3=DEFAULT_GNS3, prepare=None, swit
         # and restoration. Standalone callers still own and release their lease.
         with (_lease() if series_lease is None else nullcontext(series_lease)) as helper, ExitStack() as bridge_locks:
             guard.helper = helper
+            bridge_locks.push(guard.finish_under_lease)
             ready = None
             try:
                 if switch:

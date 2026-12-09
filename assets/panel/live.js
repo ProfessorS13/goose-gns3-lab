@@ -358,9 +358,9 @@
     const supported=Object.hasOwn(projects,project);
     const screen=el("section","gl-live gl-lab"), title=el("h1","gp-page-title","Сценарии и испытания");
     const nav=el("nav","gp-experiment-nav");nav.setAttribute("aria-label","Сценарии и испытания");
-    const edit=el("a","","Редактор сценариев"), test=el("a","","Подготовка и запуск"), manual=el("a","","Ручная запись");
+    const edit=el("a","","Редактор сценариев"), test=el("a","","Подготовка и запуск");
     edit.href=workspaceUrl("tests",{labMode:"edit",labScenario:initialScenario});test.href=workspaceUrl("tests");test.setAttribute("aria-current","page");
-    manual.href=workspaceUrl("tests",{labMode:"manual"});nav.append(edit,test,manual);
+    nav.append(edit,test);
     screen.append(title,nav);host.append(screen);
     const layout=el("div","gl-layout"),left=el("div","gl-left"),right=el("aside","gl-right");
     layout.append(left,right);screen.append(layout);

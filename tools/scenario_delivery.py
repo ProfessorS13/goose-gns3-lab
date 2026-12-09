@@ -756,7 +756,8 @@ def open_archive(archive):
         return name in INPUTS + TOPOLOGY_INPUTS + REVIEW_INPUTS + (MANUAL_JOURNAL, CONFIG_EPOCHS) or bool(re.fullmatch(
             r"[0-9a-f-]{36}(?:\.config\.json|(?:\.dev-[1-9][0-9]*-[0-9]+)?\.log)", name))
 
-    if archive.is_dir() and (archive / COMPACT_MANIFEST).is_file():
+    # A full recording can contain an engineering run.json beside the ZIP manifest.
+    if archive.is_dir() and not (archive / "manifest.json").is_file() and (archive / COMPACT_MANIFEST).is_file():
         with TemporaryDirectory() as temporary:
             folder = Path(temporary)
             manifest, inputs, digest = read_compact_into(archive, folder, wanted)

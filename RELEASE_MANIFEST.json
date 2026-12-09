@@ -68,13 +68,13 @@
     },
     {
       "path": "assets/panel/application.css",
-      "bytes": 3144,
-      "sha256": "03c91922f6d6ff73835281644efd117635f59a4f89b5cf8d451feb2d744e5a53"
+      "bytes": 4402,
+      "sha256": "0c532a0900fea81f8d57f6022e5915488dd6c8764276bb72bb5c0c987b6cac82"
     },
     {
       "path": "assets/panel/application.js",
-      "bytes": 14063,
-      "sha256": "c52954dced97dcc4526e24b77012c99f510cf7f6836c3729e3cbc71d8861ef7e"
+      "bytes": 27692,
+      "sha256": "375c83e684638807fb04f78acf314418f7645aa325742698c000d8b81f6c39d3"
     },
     {
       "path": "assets/panel/components.css",
@@ -93,18 +93,18 @@
     },
     {
       "path": "assets/panel/live.js",
-      "bytes": 40544,
-      "sha256": "0ba7ccb2bc8c6c6a0f078917eca550a7d0384f8f93815d25f5dba0a3b3ae8b91"
+      "bytes": 40437,
+      "sha256": "941c2a4f0899b0cb1e6f251c5eb9a21aacd1fbb9c5c53211a6546236a3901dba"
     },
     {
       "path": "assets/panel/panel.css",
-      "bytes": 28645,
-      "sha256": "7170539991639c72adea382df968be0c541c84ca3eb6ae624554459400b54083"
+      "bytes": 29915,
+      "sha256": "c0402d55ae4161b73e6bfe51369418531b3c8dd06f93950a19aaca7859f22c6a"
     },
     {
       "path": "assets/panel/panel.js",
-      "bytes": 303458,
-      "sha256": "e9b16833aad12ade994616895ad06865458c3833a468501eebce644a189eab68"
+      "bytes": 311347,
+      "sha256": "0492cb64c0a42a2e9ef05d0df058b7ea48eda1fb86a0d1f6fbf35775a39dec28"
     },
     {
       "path": "assets/panel/stand-map.js",
@@ -143,8 +143,8 @@
     },
     {
       "path": "assets/panel/stand.js",
-      "bytes": 35039,
-      "sha256": "12099af5c16bc1347dbee1d618d9653b61a66b1955087ee9c4a3c501163e9c5b"
+      "bytes": 35015,
+      "sha256": "e60f2bf55c65b082f7db8c8a95f165dc6609460ab15eb7d8616803efda4290ec"
     },
     {
       "path": "assets/prp-panel/app.css",
@@ -722,6 +722,16 @@
       "sha256": "6abf8cab5b1ef7769f5dd2dd5d9789bc4c8e8ff996823abf5ba1af1a3dfb834d"
     },
     {
+      "path": "tests/manual_console.test.js",
+      "bytes": 6926,
+      "sha256": "6f68b294a2f77841f6894d192466df6780536aabe4c90e9f7fe3701ffe205c7f"
+    },
+    {
+      "path": "tests/project_manager.test.js",
+      "bytes": 8782,
+      "sha256": "c53bddae636ea419cced64cbbe88bd7703810767d5da1fa43b6cb2ce7aa6666d"
+    },
+    {
       "path": "tests/stand_map.test.js",
       "bytes": 3496,
       "sha256": "05949ada1691c4c599cd4e257e081ebb1dd0a7c12466bd2ec601b069bd6691c5"
@@ -782,6 +792,11 @@
       "sha256": "f3fc38a2b78617c0fc38631963be77ecc2fb49539b1aed69155899b04c91eb9a"
     },
     {
+      "path": "tests/test_engineering_history.py",
+      "bytes": 3301,
+      "sha256": "6bde98ce85d8c67fc5713e585acb283cb00cb74f3d849bd4b8aafef214f41d78"
+    },
+    {
       "path": "tests/test_event_window.py",
       "bytes": 10116,
       "sha256": "83b3138ae9d0cca34a341075b1844dbcf7e550badebd3d442a8ac786166893c8"
@@ -837,6 +852,11 @@
       "sha256": "e33dcfc5044c825a27e27cd4d33122388fd1b5e841d33741fc9a8ba612a4c586"
     },
     {
+      "path": "tests/test_manual_recording_worker.py",
+      "bytes": 12194,
+      "sha256": "c9e17f7725409221a1fd72098ffaa3123cf623bac73c818772fcfdcefbced3c3"
+    },
+    {
       "path": "tests/test_matrix_runner.py",
       "bytes": 37609,
       "sha256": "404626ef16f674d50fbcace3275c9d35052b1b644dc51a3eebb406d046244883"
@@ -872,9 +892,19 @@
       "sha256": "9321cf3f4874a6deb1fd51dec49e431021de75f4d046e5944b6d18d94e200e72"
     },
     {
+      "path": "tests/test_project_files.py",
+      "bytes": 6677,
+      "sha256": "76e662f5987b685ae7a72ae31bda10639b82e8d0cd02c59e6ae800cd37a2a764"
+    },
+    {
       "path": "tests/test_project_isolation.py",
       "bytes": 19277,
       "sha256": "dce7dc8888f034c8d025c4c761ee2ada06ccac97c9b8d910ab5d8a86db581d61"
+    },
+    {
+      "path": "tests/test_project_manager.py",
+      "bytes": 4913,
+      "sha256": "02c36d741d23eabb207f0ab5bcefe0cbc89fb3e183a567d80f313fb9d664baec"
     },
     {
       "path": "tests/test_project_qos.py",
@@ -1258,8 +1288,8 @@
     },
     {
       "path": "tools/lab_catalog.py",
-      "bytes": 2804,
-      "sha256": "1228091c2bf79ef3abdba99368f57d4124cacab8ebb69914c46ee7956361911a"
+      "bytes": 8991,
+      "sha256": "a92c5e528552cb99b08a83fe6900589097fc7f780545c88110dbee55a7792a4b"
     },
     {
       "path": "tools/lab_delivery.py",
@@ -1273,8 +1303,8 @@
     },
     {
       "path": "tools/lab_history.py",
-      "bytes": 17990,
-      "sha256": "4005058f831f6ca438cad92e8cc14d9a2995ebdfc8250d386542cc5645be4abb"
+      "bytes": 21044,
+      "sha256": "1e1b7bbdc8b62f4a42a8b2171bdae0e8957e151fc3309a6fd48a5553c5526d7f"
     },
     {
       "path": "tools/lab_journal.py",
@@ -1293,8 +1323,8 @@
     },
     {
       "path": "tools/lab_panel.py",
-      "bytes": 153635,
-      "sha256": "bc88c9d6b9226384e2cc94665b09a7c718089f386f6d07c887edf2f9aac6306b"
+      "bytes": 157380,
+      "sha256": "79b5dd59ea3b9616e001889c48e84343ac640fd1410b5610df1c67c6ab8e18ce"
     },
     {
       "path": "tools/lab_qos.py",
@@ -1338,8 +1368,8 @@
     },
     {
       "path": "tools/manual_run_artifact.py",
-      "bytes": 7109,
-      "sha256": "5c63f488fc7452062eeff3ca1da7d94537a337abd38a37edbbfd2be1f8ebac41"
+      "bytes": 9857,
+      "sha256": "d2ffc296103492be3c2ecc5307979354157041ac6c3c502c138fe16c19e6386a"
     },
     {
       "path": "tools/matrix_device_probe.py",
@@ -1452,9 +1482,14 @@
       "sha256": "fcd501e06979590b83378d63c6947391387dfc067439f66ab5e8fc5d351342e1"
     },
     {
+      "path": "tools/project_files.py",
+      "bytes": 10101,
+      "sha256": "345f91daad42a85c5d09f78f43c35c8e7bcec44b599f008830ceb1e17d042aea"
+    },
+    {
       "path": "tools/project_isolation.py",
-      "bytes": 16242,
-      "sha256": "4e2e7972c393de351bafdbd1b3499e94ae5b04a51271a93b477af0ade5bc9232"
+      "bytes": 16476,
+      "sha256": "a311088dfe1f4a5e981cadcaf20c730334ef8be5783fd698349f4b9701e0db94"
     },
     {
       "path": "tools/project_qos.py",
@@ -1503,13 +1538,13 @@
     },
     {
       "path": "tools/scenario_delivery.py",
-      "bytes": 48745,
-      "sha256": "e551a6601affbbd4fd9ba034b51217899b25c4b0a6c8f369e7d900f22303f202"
+      "bytes": 48875,
+      "sha256": "15e26f662529cf54bd254d2edc2f5ddbe8b61c10724f1b282d19853c5ad87f4f"
     },
     {
       "path": "tools/scenario_lifecycle.py",
-      "bytes": 63773,
-      "sha256": "aa20b49cfe87cc1a0819831a04575c17608261015af6b76e14aa3dd361a28d26"
+      "bytes": 69361,
+      "sha256": "41b40b1bc5417910830b6255e259e17086c54db24a043744ca831b8b8f93a630"
     },
     {
       "path": "tools/scenario_traffic.py",

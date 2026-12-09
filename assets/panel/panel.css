@@ -286,8 +286,22 @@ select.gp-select:focus-visible { outline: 2px solid #2266c2; outline-offset: 2px
 .gp-project-run { margin-inline-start: auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a2ebe2; }
 .gp-project-run[hidden] { display: none; }
 .gp-workspace-map .gp-project-header { top: 60px; left: 70px; }
-.gp-workspace-map .gp-add-device { top: 112px; }
-.gp-workspace-map .gp-panel.gp-create, .gp-workspace-map .gp-panel.gp-inspector { top: 150px; }
+.gp-project-workspace { position: fixed; inset: 0; z-index: 1098; isolation: isolate; pointer-events: none; }
+.gp-project-workspace > :is(header,main,.gp-manual-bar) { pointer-events: auto; }
+.gp-workspace-active .gp-native-host, body:has(.gp-app-catalog[open],.gu-confirm[open]) .gp-native-host,
+.gp-workspace-active > .cdk-overlay-container, body:has(.gp-app-catalog[open],.gu-confirm[open]) > .cdk-overlay-container { visibility: hidden; pointer-events: none; }
+.gp-workspace-map .gp-manual-bar { position: absolute; z-index: 2; inset: 106px 0 auto 70px; box-sizing: border-box;
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; padding: 6px 20px; color: #17344c;
+  background: #f4f7fa; border-bottom: 1px solid #9db5c6; font: 14px/1.35 "Segoe UI",sans-serif; }
+.gp-manual-bar [hidden] { display: none; }
+.gp-manual-bar time { font-variant-numeric: tabular-nums; }
+.gp-manual-log { position: relative; }
+.gp-manual-log summary { cursor: pointer; }
+.gp-manual-log ol { position: absolute; z-index: 1; background: white; margin: 4px 0; width: max-content;
+  max-width: min(460px,68vw); padding: 10px 24px; box-shadow: 0 2px 8px #18394a26; }
+.gp-workspace-map .gp-add-device { top: calc(112px + var(--gp-manual-height, 44px)); }
+.gp-workspace-map .gp-panel.gp-create, .gp-workspace-map .gp-panel.gp-inspector,
+.gp-workspace-map .gs-dock { top: calc(150px + var(--gp-manual-height, 44px)); }
 .gp-workspace-active { overflow: hidden; }
 .gp-workspace-active > :is(.gp-add-device, .gp-panel, .gp-canvas-cards, .gp-link-tooltip, .gp-panel-notice) { display: none; }
 .gp-workspace-page {
